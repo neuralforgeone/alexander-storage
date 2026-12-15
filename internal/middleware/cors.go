@@ -19,7 +19,7 @@ func CORS(allowedOrigins []string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			origin := r.Header.Get("Origin")
-			if origin == "" || !(allowed["*"] || allowed[origin]) {
+			if origin == "" || (!allowed["*"] && !allowed[origin]) {
 				next.ServeHTTP(w, r)
 				return
 			}

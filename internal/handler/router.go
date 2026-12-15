@@ -101,7 +101,7 @@ func (rt *Router) Handler() http.Handler {
 
 	// Outer middleware chain (applies to everything including dashboard)
 	// CORS wraps the mux so unauthenticated OPTIONS preflights never hit SigV4 auth.
-	var handler http.Handler = middleware.CORS(rt.corsOrigins)(mux)
+	handler := middleware.CORS(rt.corsOrigins)(mux)
 	if rt.rateLimiter != nil {
 		handler = rt.rateLimiter.Middleware(handler)
 	}

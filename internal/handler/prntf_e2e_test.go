@@ -77,7 +77,13 @@ func newTestServer(t *testing.T, corsOrigins []string) (*httptest.Server, *s3.Cl
 	return srv, client
 }
 
-func httpDo(t *testing.T, method, url string, body []byte, hdr map[string]string) (*http.Response, []byte) {
+// reply is a response with the body already read and closed.
+type reply struct {
+	StatusCode int
+	Header     http.Header
+}
+
+func httpDo(t *testing.T, method, url string, body []byte, hdr map[string]string) (reply, []byte) {
 	t.Helper()
 	req, err := http.NewRequest(method, url, bytes.NewReader(body))
 	require.NoError(t, err)
@@ -88,7 +94,7 @@ func httpDo(t *testing.T, method, url string, body []byte, hdr map[string]string
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
-	return resp, b
+	return reply{resp.StatusCode, resp.Header}, b
 }
 
 func TestPrntfFlow(t *testing.T) {
