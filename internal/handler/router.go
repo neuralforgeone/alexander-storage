@@ -22,6 +22,7 @@ type Router struct {
 	healthChecker     *HealthChecker
 	authMiddleware    func(http.Handler) http.Handler
 	rateLimiter       *middleware.RateLimiter
+	corsOrigins       []string
 	tracing           *middleware.Tracing
 	metricsMiddleware *middleware.MetricsMiddleware
 	metrics           *metrics.Metrics
@@ -38,6 +39,7 @@ type RouterConfig struct {
 	HealthChecker    *HealthChecker
 	AuthMiddleware   func(http.Handler) http.Handler
 	RateLimiter      *middleware.RateLimiter
+	CORSOrigins      []string // allowed browser origins; "*" = any; empty = CORS off
 	Tracing          *middleware.Tracing
 	Metrics          *metrics.Metrics
 	Logger           zerolog.Logger
@@ -59,6 +61,7 @@ func NewRouter(config RouterConfig) *Router {
 		healthChecker:     config.HealthChecker,
 		authMiddleware:    config.AuthMiddleware,
 		rateLimiter:       config.RateLimiter,
+		corsOrigins:       config.CORSOrigins,
 		tracing:           config.Tracing,
 		metricsMiddleware: metricsMiddleware,
 		metrics:           config.Metrics,
@@ -97,7 +100,8 @@ func (rt *Router) Handler() http.Handler {
 	mux.Handle("/", s3)
 
 	// Outer middleware chain (applies to everything including dashboard)
-	var handler http.Handler = mux
+	// CORS wraps the mux so unauthenticated OPTIONS preflights never hit SigV4 auth.
+	var handler http.Handler = middleware.CORS(rt.corsOrigins)(mux)
 	if rt.rateLimiter != nil {
 		handler = rt.rateLimiter.Middleware(handler)
 	}
@@ -172,6 +176,12 @@ func (rt *Router) handleBucketRequest(w http.ResponseWriter, r *http.Request, bu
 				HTTPStatusCode: http.StatusMethodNotAllowed,
 			})
 		}
+		return
+	}
+
+	// PutBucketAcl (canned ACL via x-amz-acl header): PUT /{bucket}?acl
+	if _, ok := query["acl"]; ok && r.Method == http.MethodPut {
+		rt.bucketHandler.PutBucketACL(w, r)
 		return
 	}
 

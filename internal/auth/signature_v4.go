@@ -82,10 +82,16 @@ func getCanonicalURI(path string) string {
 	// URI encode each path segment
 	segments := strings.Split(path, "/")
 	for i, segment := range segments {
-		segments[i] = url.PathEscape(segment)
+		segments[i] = sigV4Escape(segment)
 	}
 
 	return strings.Join(segments, "/")
+}
+
+// sigV4Escape percent-encodes everything except RFC 3986 unreserved characters
+// (QueryEscape would turn spaces into "+", PathEscape leaves ":" "+" "=" etc.).
+func sigV4Escape(s string) string {
+	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
 }
 
 // getCanonicalQueryString returns the sorted, URI-encoded query string.
@@ -110,7 +116,7 @@ func getCanonicalQueryString(query url.Values) string {
 		values := query[key]
 		sort.Strings(values)
 		for _, value := range values {
-			pairs = append(pairs, url.QueryEscape(key)+"="+url.QueryEscape(value))
+			pairs = append(pairs, sigV4Escape(key)+"="+sigV4Escape(value))
 		}
 	}
 
@@ -182,11 +188,9 @@ func VerifySignature(
 
 	// Build string to sign
 	requestTime := signedValues.Credential.Scope.Date
-	// Try to get more precise time from X-Amz-Date header
-	if dateStr := r.Header.Get(XAmzDateHeader); dateStr != "" {
-		if t, err := time.Parse(ISO8601BasicFormat, dateStr); err == nil {
-			requestTime = t
-		}
+	// Precise time from X-Amz-Date (header, or query for presigned URLs)
+	if t, err := GetRequestTime(r); err == nil {
+		requestTime = t
 	}
 
 	stringToSign := GetStringToSign(canonicalRequest, requestTime, signedValues.Credential.Scope)

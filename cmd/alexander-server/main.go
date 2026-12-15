@@ -231,6 +231,7 @@ func main() {
 		HealthChecker:    healthChecker,
 		AuthMiddleware:   authMiddleware,
 		RateLimiter:      rateLimiter,
+		CORSOrigins:      cfg.CORS.AllowedOrigins,
 		Tracing:          tracing,
 		Metrics:          m,
 		Logger:           log.Logger,

@@ -20,6 +20,7 @@ type Config struct {
 	Logging   LoggingConfig   `mapstructure:"logging"`
 	Metrics   MetricsConfig   `mapstructure:"metrics"`
 	RateLimit RateLimitConfig `mapstructure:"rate_limit"`
+	CORS      CORSConfig      `mapstructure:"cors"`
 	GC        GCConfig        `mapstructure:"gc"`
 
 	// Fusion Engine v2.0 configurations
@@ -176,6 +177,13 @@ type MetricsConfig struct {
 
 	// Path is the URL path for the metrics endpoint.
 	Path string `mapstructure:"path"`
+}
+
+// CORSConfig holds server-wide CORS settings (browser uploads/downloads).
+type CORSConfig struct {
+	// AllowedOrigins lists origins allowed to call the API from a browser.
+	// "*" allows any origin. Empty disables CORS. Env: ALEXANDER_CORS_ALLOWED_ORIGINS (comma separated).
+	AllowedOrigins []string `mapstructure:"allowed_origins"`
 }
 
 // RateLimitConfig holds rate limiting settings.
@@ -460,6 +468,9 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("rate_limit.burst_size", 200)
 	v.SetDefault("rate_limit.bandwidth_enabled", false)
 	v.SetDefault("rate_limit.bytes_per_second", 100*1024*1024) // 100 MB/s
+
+	// CORS defaults (disabled)
+	v.SetDefault("cors.allowed_origins", []string{})
 
 	// Garbage collection defaults
 	v.SetDefault("gc.enabled", true)

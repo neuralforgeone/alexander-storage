@@ -99,6 +99,11 @@ metrics:
   port: 9091
   path: "/metrics"
 
+# CORS (server-wide; needed for browser presigned uploads)
+# Env: ALEXANDER_CORS_ALLOWED_ORIGINS=https://prn.tf,https://www.prn.tf
+cors:
+  allowed_origins: []
+
 # Rate limiting
 rate_limit:
   enabled: true
