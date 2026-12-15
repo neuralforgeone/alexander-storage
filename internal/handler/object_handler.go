@@ -207,11 +207,15 @@ func (h *ObjectHandler) PutObject(w http.ResponseWriter, r *http.Request, bucket
 func (h *ObjectHandler) GetObject(w http.ResponseWriter, r *http.Request, bucketName, objectKey string) {
 	ctx := r.Context()
 
-	// Get authenticated user from context
-	userCtx, ok := auth.GetUserContext(ctx)
-	if !ok {
-		h.logger.Error().Msg("no user context found")
-		writeError(w, ErrAccessDenied)
+	// Anonymous reads reach here only for public-read buckets (auth middleware
+	// checked the ACL); owner 0 skips the ownership check.
+	var ownerID int64
+	userCtx, authed := auth.GetUserContext(ctx)
+	if authed {
+		ownerID = userCtx.UserID
+	}
+	if !authed && hasResponseOverrides(r) {
+		writeError(w, errAnonOverride)
 		return
 	}
 
@@ -239,7 +243,7 @@ func (h *ObjectHandler) GetObject(w http.ResponseWriter, r *http.Request, bucket
 		BucketName: bucketName,
 		Key:        objectKey,
 		VersionID:  versionID,
-		OwnerID:    userCtx.UserID,
+		OwnerID:    ownerID,
 		Range:      byteRange,
 	})
 
@@ -263,6 +267,7 @@ func (h *ObjectHandler) GetObject(w http.ResponseWriter, r *http.Request, bucket
 	for key, value := range output.Metadata {
 		w.Header().Set("x-amz-meta-"+key, value)
 	}
+	applyResponseOverrides(w, r)
 
 	// Handle range response
 	if output.ContentRange != "" {
@@ -280,11 +285,13 @@ func (h *ObjectHandler) GetObject(w http.ResponseWriter, r *http.Request, bucket
 func (h *ObjectHandler) HeadObject(w http.ResponseWriter, r *http.Request, bucketName, objectKey string) {
 	ctx := r.Context()
 
-	// Get authenticated user from context
-	userCtx, ok := auth.GetUserContext(ctx)
-	if !ok {
-		h.logger.Error().Msg("no user context found")
-		writeError(w, ErrAccessDenied)
+	var ownerID int64
+	userCtx, authed := auth.GetUserContext(ctx)
+	if authed {
+		ownerID = userCtx.UserID
+	}
+	if !authed && hasResponseOverrides(r) {
+		writeError(w, errAnonOverride)
 		return
 	}
 
@@ -296,7 +303,7 @@ func (h *ObjectHandler) HeadObject(w http.ResponseWriter, r *http.Request, bucke
 		BucketName: bucketName,
 		Key:        objectKey,
 		VersionID:  versionID,
-		OwnerID:    userCtx.UserID,
+		OwnerID:    ownerID,
 	})
 
 	if err != nil {
@@ -309,6 +316,7 @@ func (h *ObjectHandler) HeadObject(w http.ResponseWriter, r *http.Request, bucke
 	w.Header().Set("Content-Length", strconv.FormatInt(output.ContentLength, 10))
 	w.Header().Set("ETag", output.ETag)
 	w.Header().Set("Last-Modified", output.LastModified.UTC().Format(http.TimeFormat))
+	applyResponseOverrides(w, r)
 	w.Header().Set("x-amz-storage-class", string(output.StorageClass))
 
 	if output.VersionID != "" && output.VersionID != "null" {
@@ -879,4 +887,41 @@ func (h *ObjectHandler) handleObjectError(w http.ResponseWriter, err error, buck
 
 	s3Err.Resource = resource
 	writeError(w, s3Err)
+}
+
+// responseOverrides maps S3 response-* query parameters to the headers they set.
+var responseOverrides = map[string]string{
+	"response-content-type":        "Content-Type",
+	"response-content-disposition": "Content-Disposition",
+	"response-cache-control":       "Cache-Control",
+	"response-expires":             "Expires",
+	"response-content-language":    "Content-Language",
+	"response-content-encoding":    "Content-Encoding",
+}
+
+// errAnonOverride mirrors AWS: response-* overrides are rejected on anonymous requests.
+var errAnonOverride = S3Error{
+	Code:           "InvalidRequest",
+	Message:        "Request specific response headers cannot be used for anonymous GET requests.",
+	HTTPStatusCode: http.StatusBadRequest,
+}
+
+func hasResponseOverrides(r *http.Request) bool {
+	q := r.URL.Query()
+	for p := range responseOverrides {
+		if q.Get(p) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// applyResponseOverrides sets response-* headers; callers reject anonymous requests first.
+func applyResponseOverrides(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	for p, hdr := range responseOverrides {
+		if v := q.Get(p); v != "" {
+			w.Header().Set(hdr, v)
+		}
+	}
 }

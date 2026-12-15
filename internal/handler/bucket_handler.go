@@ -110,6 +110,13 @@ func (h *BucketHandler) CreateBucket(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Optional canned ACL (x-amz-acl), validated before anything is created.
+	acl := r.Header.Get("x-amz-acl")
+	if acl != "" && !domain.IsValidACL(acl) {
+		writeError(w, errInvalidACL)
+		return
+	}
+
 	// Create bucket
 	output, err := h.bucketService.CreateBucket(ctx, service.CreateBucketInput{
 		OwnerID: userCtx.UserID,
@@ -122,8 +129,45 @@ func (h *BucketHandler) CreateBucket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if acl != "" && acl != string(domain.ACLPrivate) {
+		if err := h.bucketService.UpdateBucketACL(ctx, service.UpdateBucketACLInput{
+			Name: bucketName, OwnerID: userCtx.UserID, ACL: domain.BucketACL(acl),
+		}); err != nil {
+			h.handleError(w, err, bucketName)
+			return
+		}
+	}
+
 	// Success - return 200 with Location header
 	w.Header().Set("Location", "/"+output.Bucket.Name)
+	w.WriteHeader(http.StatusOK)
+}
+
+var errInvalidACL = S3Error{
+	Code:           "InvalidArgument",
+	Message:        "Unsupported canned ACL: use private, public-read or public-read-write.",
+	HTTPStatusCode: http.StatusBadRequest,
+}
+
+// PutBucketACL handles PUT /{bucket}?acl with a canned ACL in x-amz-acl.
+func (h *BucketHandler) PutBucketACL(w http.ResponseWriter, r *http.Request) {
+	userCtx, ok := auth.GetUserContext(r.Context())
+	if !ok {
+		writeError(w, ErrAccessDenied)
+		return
+	}
+	bucketName := extractBucketName(r)
+	acl := r.Header.Get("x-amz-acl")
+	if !domain.IsValidACL(acl) {
+		writeError(w, errInvalidACL)
+		return
+	}
+	if err := h.bucketService.UpdateBucketACL(r.Context(), service.UpdateBucketACLInput{
+		Name: bucketName, OwnerID: userCtx.UserID, ACL: domain.BucketACL(acl),
+	}); err != nil {
+		h.handleError(w, err, bucketName)
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 

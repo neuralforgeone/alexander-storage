@@ -250,7 +250,11 @@ func handlePresignedV4(r *http.Request, store AccessKeyStore, config Config) (*A
 
 	// For presigned URLs, we need to reconstruct the canonical request
 	// The signed headers are in query params, and we verify against those
-	payloadHash := GetPayloadHash(r)
+	// Presigned URLs sign UNSIGNED-PAYLOAD unless the client says otherwise.
+	payloadHash := r.URL.Query().Get(XAmzContentSHA256Header)
+	if payloadHash == "" {
+		payloadHash = UnsignedPayload
+	}
 
 	// Build canonical request for presigned URL
 	// Note: For presigned URLs, the query string includes auth params which need special handling
