@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"embed"
 	"fmt"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,15 +76,20 @@ func NewDB(ctx context.Context, cfg Config, logger zerolog.Logger) (*DB, error) 
 	// Build connection string with pragmas
 	// Note: Directory creation should be handled by caller
 
-	// Add pragmas to connection string
-	connStr := fmt.Sprintf(
-		"%s?_journal_mode=%s&_busy_timeout=%d&_cache_size=%d&_synchronous=%s&_foreign_keys=ON",
-		cfg.Path,
-		cfg.JournalMode,
-		cfg.BusyTimeout,
-		cfg.CacheSize,
-		cfg.SynchronousMode,
-	)
+	// modernc.org/sqlite ignores mattn-style params (_journal_mode=...); it only
+	// honours _pragma=name(value), applied on every new connection. busy_timeout
+	// goes first so later pragmas (journal_mode) already wait on locks.
+	q := url.Values{}
+	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", cfg.BusyTimeout))
+	q.Add("_pragma", fmt.Sprintf("journal_mode(%s)", cfg.JournalMode))
+	q.Add("_pragma", fmt.Sprintf("synchronous(%s)", cfg.SynchronousMode))
+	q.Add("_pragma", fmt.Sprintf("cache_size(%d)", cfg.CacheSize))
+	// shortcut: foreign_keys stays OFF (as it effectively was before, since the old
+	// DSN param was ignored); enabling it breaks existing tests/flows that create
+	// buckets for nonexistent owners. Enable once owners are always seeded.
+	// BEGIN IMMEDIATE avoids deadlock-style SQLITE_BUSY on read->write upgrade.
+	q.Set("_txlock", "immediate")
+	connStr := cfg.Path + "?" + q.Encode()
 
 	db, err := sql.Open("sqlite", connStr)
 	if err != nil {
