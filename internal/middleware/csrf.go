@@ -163,7 +163,7 @@ func (m *CSRFMiddleware) getOrCreateToken(w http.ResponseWriter, r *http.Request
 		Path:     m.config.CookiePath,
 		MaxAge:   m.config.CookieMaxAge,
 		HttpOnly: false, // Must be readable by JavaScript for HTMX
-		Secure:   m.config.Secure || r.TLS != nil,
+		Secure:   m.config.Secure || IsHTTPS(r),
 		SameSite: m.config.SameSite,
 	})
 
@@ -255,4 +255,11 @@ func NewTokenRefresher(csrf *CSRFMiddleware, refreshAfter time.Duration) *TokenR
 		csrf:         csrf,
 		refreshAfter: refreshAfter,
 	}
+}
+
+// IsHTTPS reports whether the client reached us over HTTPS, directly or via a
+// TLS-terminating proxy. Only used for the cookie Secure flag, so a spoofed
+// header can at worst make a client drop its own cookie on plain HTTP.
+func IsHTTPS(r *http.Request) bool {
+	return r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
 }

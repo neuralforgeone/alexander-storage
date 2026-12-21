@@ -221,7 +221,7 @@ func (h *DashboardHandler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    output.Session.Token,
 		Path:     "/dashboard",
 		HttpOnly: true,
-		Secure:   r.TLS != nil,
+		Secure:   middleware.IsHTTPS(r),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int(24 * time.Hour / time.Second),
 	})
