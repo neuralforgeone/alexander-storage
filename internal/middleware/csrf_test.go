@@ -272,3 +272,21 @@ func TestCSRFMiddleware_TokenInContextAfterGET(t *testing.T) {
 	}
 	assert.Equal(t, cookieToken, contextToken)
 }
+
+func TestCSRFMiddleware_CookieSecureBehindTLSProxy(t *testing.T) {
+	csrf := NewCSRFMiddleware(DefaultCSRFConfig())
+	handler := csrf.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+
+	for proto, want := range map[string]bool{"https": true, "http": false, "": false} {
+		req := httptest.NewRequest(http.MethodGet, "/dashboard", nil)
+		if proto != "" {
+			req.Header.Set("X-Forwarded-Proto", proto)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		cookies := rec.Result().Cookies()
+		require.Len(t, cookies, 1)
+		assert.Equal(t, want, cookies[0].Secure, "X-Forwarded-Proto=%q", proto)
+	}
+}

@@ -212,6 +212,10 @@ func main() {
 	}
 	csrf := middleware.NewCSRFMiddleware(middleware.DefaultCSRFConfig())
 	dashboardHTTP := csrf.Handler(dashboardHandler.Handler())
+	// server.max_body_size was never applied; cap dashboard form/upload bodies with it (0 = no cap).
+	if cfg.Server.MaxBodySize > 0 {
+		dashboardHTTP = http.MaxBytesHandler(dashboardHTTP, cfg.Server.MaxBodySize)
+	}
 
 	// Initialize health checker
 	healthChecker := handler.NewHealthChecker(handler.HealthCheckerConfig{
