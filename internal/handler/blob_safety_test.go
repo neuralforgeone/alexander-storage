@@ -273,6 +273,23 @@ func TestCompleteMultipartUpload_FreesParts(t *testing.T) {
 	})
 }
 
+func TestAbortMultipartUpload_FreesParts(t *testing.T) {
+	forEachDB(t, func(t *testing.T, env *testEnv) {
+		env.bucket(t, "files")
+		require.NoError(t, env.put("files", "shared", "same"))
+		in := env.startMultipart(t, env.client, "files", "mp", "same", "same", "other")
+		_, err := env.client.AbortMultipartUpload(context.Background(), &s3.AbortMultipartUploadInput{
+			Bucket: in.Bucket, Key: in.Key, UploadId: in.UploadId,
+		})
+		require.NoError(t, err)
+
+		res := env.gc()
+		require.Zero(t, res.Errors)
+		require.Equal(t, 1, env.filesOnDisk(t))
+		env.requireContent(t, "files", "shared", "same")
+	})
+}
+
 // Clients retry a slow completion while the first one still runs.
 func TestCompleteMultipartUpload_ConcurrentRetriesKeepObject(t *testing.T) {
 	forEachDB(t, func(t *testing.T, env *testEnv) {

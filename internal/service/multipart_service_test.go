@@ -90,7 +90,7 @@ func (m *mockMultipartRepository) ListParts(ctx context.Context, uploadID uuid.U
 	return args.Get(0).(*repository.PartListResult), args.Error(1)
 }
 
-func (m *mockMultipartRepository) DeleteParts(ctx context.Context, uploadID uuid.UUID) error {
+func (m *mockMultipartRepository) ReleaseParts(ctx context.Context, uploadID uuid.UUID) error {
 	args := m.Called(ctx, uploadID)
 	return args.Error(0)
 }
@@ -272,7 +272,7 @@ func TestMultipartService_UploadPart_UploadNotFound(t *testing.T) {
 // =============================================================================
 
 func TestMultipartService_AbortMultipartUpload_Success(t *testing.T) {
-	svc, multipartRepo, _, blobRepo, bucketRepo, _ := newTestMultipartService(t)
+	svc, multipartRepo, _, _, bucketRepo, _ := newTestMultipartService(t)
 	uploadID := uuid.New()
 
 	bucketRepo.On("GetByName", mock.Anything, "test-bucket").Return(&domain.Bucket{
@@ -288,18 +288,7 @@ func TestMultipartService_AbortMultipartUpload_Success(t *testing.T) {
 		InitiatedAt: time.Now(),
 		ExpiresAt:   time.Now().Add(24 * time.Hour),
 	}, nil)
-	multipartRepo.On("ListParts", mock.Anything, uploadID, mock.AnythingOfType("repository.PartListOptions")).Return(&repository.PartListResult{
-		Parts: []*domain.PartInfo{
-			{PartNumber: 1},
-		},
-		IsTruncated: false,
-	}, nil)
-	multipartRepo.On("GetPart", mock.Anything, uploadID, 1).Return(&domain.UploadPart{
-		UploadID:    uploadID,
-		PartNumber:  1,
-		ContentHash: "abc123hash",
-	}, nil)
-	blobRepo.On("DecrementRef", mock.Anything, "abc123hash").Return(int32(0), nil)
+	multipartRepo.On("ReleaseParts", mock.Anything, uploadID).Return(nil)
 	multipartRepo.On("Delete", mock.Anything, uploadID).Return(nil)
 
 	err := svc.AbortMultipartUpload(context.Background(), AbortMultipartUploadInput{

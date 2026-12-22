@@ -456,6 +456,11 @@ func (s *MultipartService) CompleteMultipartUpload(ctx context.Context, input Co
 		s.logger.Error().Err(err).Str("upload_id", input.UploadID).Msg("failed to update upload status")
 	}
 
+	// The object has its own copy; a failure here only leaves the parts on disk.
+	if err := s.multipartRepo.ReleaseParts(ctx, uploadID); err != nil {
+		s.logger.Error().Err(err).Str("upload_id", input.UploadID).Msg("failed to release parts")
+	}
+
 	s.logger.Info().
 		Str("bucket", input.BucketName).
 		Str("key", input.Key).
@@ -509,16 +514,9 @@ func (s *MultipartService) AbortMultipartUpload(ctx context.Context, input Abort
 		return domain.ErrMultipartUploadNotFound
 	}
 
-	// Get all parts to decrement blob ref counts
-	partsResult, err := s.multipartRepo.ListParts(ctx, uploadID, repository.PartListOptions{MaxParts: 10000})
-	if err == nil {
-		for _, part := range partsResult.Parts {
-			// Get full part info to get content hash
-			fullPart, err := s.multipartRepo.GetPart(ctx, uploadID, part.PartNumber)
-			if err == nil {
-				_, _ = s.blobRepo.DecrementRef(ctx, fullPart.ContentHash)
-			}
-		}
+	if err := s.multipartRepo.ReleaseParts(ctx, uploadID); err != nil {
+		s.logger.Error().Err(err).Str("upload_id", input.UploadID).Msg("failed to release parts")
+		return fmt.Errorf("%w: %v", ErrInternalError, err)
 	}
 
 	// Delete multipart upload (cascades to parts)

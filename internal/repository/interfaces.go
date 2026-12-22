@@ -331,8 +331,9 @@ type MultipartUploadRepository interface {
 	// ListParts returns all parts for an upload.
 	ListParts(ctx context.Context, uploadID uuid.UUID, opts PartListOptions) (*PartListResult, error)
 
-	// DeleteParts deletes all parts for an upload.
-	DeleteParts(ctx context.Context, uploadID uuid.UUID) error
+	// ReleaseParts deletes all parts of an upload and drops their blob references in
+	// one step, so concurrent callers never release the same part twice.
+	ReleaseParts(ctx context.Context, uploadID uuid.UUID) error
 
 	// GetPartsForCompletion returns parts in order for completing the upload.
 	GetPartsForCompletion(ctx context.Context, uploadID uuid.UUID, partNumbers []int) ([]*domain.UploadPart, error)
