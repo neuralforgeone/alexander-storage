@@ -95,6 +95,8 @@ type CompleteMultipartUploadInput struct {
 	UploadID   string
 	Parts      []domain.CompletedPart
 	OwnerID    int64
+
+	IfNoneMatch bool // fail with ErrPreconditionFailed instead of overwriting
 }
 
 // CompleteMultipartUploadOutput contains the result of completing a multipart upload.
@@ -424,18 +426,6 @@ func (s *MultipartService) CompleteMultipartUpload(ctx context.Context, input Co
 		return nil, fmt.Errorf("%w: %v", ErrInternalError, err)
 	}
 
-	// Handle versioning for destination bucket
-	if bucket.IsVersioningEnabled() {
-		_ = s.objectRepo.MarkNotLatest(ctx, bucket.ID, input.Key)
-	} else {
-		// Non-versioned: clean up existing object
-		existingObj, err := s.objectRepo.GetByKey(ctx, bucket.ID, input.Key)
-		if err == nil && existingObj.ContentHash != nil {
-			_, _ = s.blobRepo.DecrementRef(ctx, *existingObj.ContentHash)
-		}
-		_ = s.objectRepo.MarkNotLatest(ctx, bucket.ID, input.Key)
-	}
-
 	// Create final object
 	contentType := "application/octet-stream"
 	if ct, ok := upload.Metadata["Content-Type"]; ok {
@@ -446,9 +436,8 @@ func (s *MultipartService) CompleteMultipartUpload(ctx context.Context, input Co
 	obj.Metadata = upload.Metadata
 	obj.StorageClass = upload.StorageClass
 
-	if err := s.objectRepo.Create(ctx, obj); err != nil {
-		s.logger.Error().Err(err).Str("key", input.Key).Msg("failed to create final object")
-		return nil, fmt.Errorf("%w: %v", ErrInternalError, err)
+	if err := putLatest(ctx, s.objectRepo, s.blobRepo, bucket, obj, input.IfNoneMatch); err != nil {
+		return nil, err
 	}
 
 	// Update upload status

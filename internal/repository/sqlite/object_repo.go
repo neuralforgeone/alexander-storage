@@ -55,6 +55,9 @@ func (r *objectRepository) Create(ctx context.Context, obj *domain.Object) error
 	)
 
 	if err != nil {
+		if isUniqueViolation(err) {
+			return domain.ErrObjectAlreadyExists
+		}
 		return fmt.Errorf("failed to create object: %w", err)
 	}
 
@@ -351,6 +354,19 @@ func (r *objectRepository) MarkNotLatest(ctx context.Context, bucketID int64, ke
 		return fmt.Errorf("failed to mark as not latest: %w", err)
 	}
 
+	return nil
+}
+
+// MarkDeletedNotLatest frees the key if its latest version is deleted.
+func (r *objectRepository) MarkDeletedNotLatest(ctx context.Context, bucketID int64, key string) error {
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE objects
+		SET is_latest = 0
+		WHERE bucket_id = ? AND key = ? AND is_latest = 1 AND (is_delete_marker = 1 OR deleted_at IS NOT NULL)
+	`, bucketID, key)
+	if err != nil {
+		return fmt.Errorf("failed to mark deleted as not latest: %w", err)
+	}
 	return nil
 }
 

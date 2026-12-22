@@ -388,3 +388,31 @@ func TestIfNoneMatch_CompleteMultipartUpload(t *testing.T) {
 		env.requireContent(t, "files", "mp", "already here")
 	})
 }
+
+func TestIfNoneMatch_CopyObject(t *testing.T) {
+	forEachDB(t, func(t *testing.T, env *testEnv) {
+		ctx := context.Background()
+		env.bucket(t, "files")
+		require.NoError(t, env.put("files", "src", "source"))
+		require.NoError(t, env.put("files", "dst", "already here"))
+		in := &s3.CopyObjectInput{
+			Bucket: aws.String("files"), Key: aws.String("dst"), CopySource: aws.String("files/src"), IfNoneMatch: aws.String("*"),
+		}
+
+		_, err := env.client.CopyObject(ctx, in)
+		requireS3Error(t, err, "PreconditionFailed")
+		env.requireContent(t, "files", "dst", "already here")
+
+		env.delete(t, "files", "dst")
+		_, err = env.client.CopyObject(ctx, in)
+		require.NoError(t, err)
+
+		// The refused copy left no reference behind and the accepted one holds its own.
+		env.delete(t, "files", "src")
+		env.gc()
+		env.requireContent(t, "files", "dst", "source")
+		env.delete(t, "files", "dst")
+		env.gc()
+		require.Zero(t, env.filesOnDisk(t))
+	})
+}

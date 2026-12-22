@@ -81,6 +81,11 @@ func (m *mockObjectRepository) MarkNotLatest(ctx context.Context, bucketID int64
 	return args.Error(0)
 }
 
+func (m *mockObjectRepository) MarkDeletedNotLatest(ctx context.Context, bucketID int64, key string) error {
+	args := m.Called(ctx, bucketID, key)
+	return args.Error(0)
+}
+
 func (m *mockObjectRepository) Delete(ctx context.Context, id int64) error {
 	args := m.Called(ctx, id)
 	return args.Error(0)

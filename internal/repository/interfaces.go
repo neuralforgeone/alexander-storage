@@ -225,6 +225,10 @@ type ObjectRepository interface {
 	// Used when creating a new version.
 	MarkNotLatest(ctx context.Context, bucketID int64, key string) error
 
+	// MarkDeletedNotLatest does the same only if the latest version is deleted (a
+	// delete marker or a deleted row), leaving a live object in place.
+	MarkDeletedNotLatest(ctx context.Context, bucketID int64, key string) error
+
 	// Delete hard-deletes an object by ID.
 	Delete(ctx context.Context, id int64) error
 

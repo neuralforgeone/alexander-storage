@@ -152,6 +152,11 @@ func (h *ObjectHandler) PutObject(w http.ResponseWriter, r *http.Request, bucket
 		return
 	}
 
+	noOverwrite, ok := ifNoneMatch(w, r)
+	if !ok {
+		return
+	}
+
 	body, contentLength := uploadBody(r)
 	if contentLength < 0 {
 		writeError(w, S3Error{
@@ -177,6 +182,7 @@ func (h *ObjectHandler) PutObject(w http.ResponseWriter, r *http.Request, bucket
 		ContentType: contentType,
 		Metadata:    metadata,
 		OwnerID:     userCtx.UserID,
+		IfNoneMatch: noOverwrite,
 	})
 
 	if err != nil {
@@ -692,6 +698,11 @@ func (h *ObjectHandler) CopyObject(w http.ResponseWriter, r *http.Request, destB
 		return
 	}
 
+	noOverwrite, ok := ifNoneMatch(w, r)
+	if !ok {
+		return
+	}
+
 	copySource := r.Header.Get("x-amz-copy-source")
 	if copySource == "" {
 		writeError(w, S3Error{
@@ -751,6 +762,7 @@ func (h *ObjectHandler) CopyObject(w http.ResponseWriter, r *http.Request, destB
 		Metadata:          metadata,
 		MetadataDirective: metadataDirective,
 		OwnerID:           userCtx.UserID,
+		IfNoneMatch:       noOverwrite,
 	})
 
 	if err != nil {
@@ -869,6 +881,8 @@ func (h *ObjectHandler) handleObjectError(w http.ResponseWriter, err error, buck
 		}
 	case errors.Is(err, service.ErrBucketAccessDenied):
 		s3Err = ErrAccessDenied
+	case errors.Is(err, service.ErrPreconditionFailed):
+		s3Err = ErrPreconditionFailed
 	default:
 		h.logger.Error().Err(err).Str("bucket", bucket).Str("key", key).Msg("unhandled error")
 		s3Err = ErrInternalError

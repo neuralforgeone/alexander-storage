@@ -41,6 +41,9 @@ var (
 	ErrLifecycleRuleAlreadyExists = errors.New("lifecycle rule already exists")
 	ErrInvalidLifecycleRule       = errors.New("invalid lifecycle rule")
 
+	// ErrPreconditionFailed is returned when If-None-Match forbids an overwrite.
+	ErrPreconditionFailed = errors.New("precondition failed")
+
 	// General errors
 	ErrEncryptionFailed = errors.New("encryption failed")
 	ErrDecryptionFailed = errors.New("decryption failed")

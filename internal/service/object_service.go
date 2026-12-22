@@ -61,6 +61,7 @@ type PutObjectInput struct {
 	ContentType string
 	Metadata    map[string]string
 	OwnerID     int64
+	IfNoneMatch bool // fail with ErrPreconditionFailed instead of overwriting
 }
 
 // PutObjectOutput contains the result of storing an object.
@@ -176,6 +177,7 @@ type CopyObjectInput struct {
 	Metadata          map[string]string // Optional - new metadata
 	MetadataDirective string            // COPY or REPLACE
 	OwnerID           int64
+	IfNoneMatch       bool // fail with ErrPreconditionFailed instead of overwriting
 }
 
 // CopyObjectOutput contains the result of copying an object.
@@ -272,30 +274,14 @@ func (s *ObjectService) PutObject(ctx context.Context, input PutObjectInput) (*P
 		contentType = "application/octet-stream"
 	}
 
-	// Handle versioning logic
-	if bucket.IsVersioningEnabled() {
-		// Versioning is enabled: mark existing latest as not latest (keep all versions)
-		_ = s.objectRepo.MarkNotLatest(ctx, bucket.ID, input.Key)
-	} else {
-		// Non-versioned or suspended: replace existing object
-		existingObj, err := s.objectRepo.GetByKey(ctx, bucket.ID, input.Key)
-		if err == nil && existingObj.ContentHash != nil {
-			// Decrement ref count for old blob
-			_, _ = s.blobRepo.DecrementRef(ctx, *existingObj.ContentHash)
-		}
-		// Mark existing as not latest
-		_ = s.objectRepo.MarkNotLatest(ctx, bucket.ID, input.Key)
-	}
-
 	// Create new object
 	obj := domain.NewObject(bucket.ID, input.Key, contentHash, contentType, etag, input.Size)
 	if input.Metadata != nil {
 		obj.Metadata = input.Metadata
 	}
 
-	if err := s.objectRepo.Create(ctx, obj); err != nil {
-		s.logger.Error().Err(err).Str("key", input.Key).Msg("failed to create object")
-		return nil, fmt.Errorf("%w: %v", ErrInternalError, err)
+	if err := putLatest(ctx, s.objectRepo, s.blobRepo, bucket, obj, input.IfNoneMatch); err != nil {
+		return nil, err
 	}
 
 	s.logger.Info().
@@ -686,24 +672,13 @@ func (s *ObjectService) CopyObject(ctx context.Context, input CopyObjectInput) (
 		}
 	}
 
-	// Mark existing destination as not latest
-	if destBucket.Versioning != domain.VersioningEnabled {
-		existingObj, err := s.objectRepo.GetByKey(ctx, destBucket.ID, input.DestKey)
-		if err == nil && existingObj.ContentHash != nil {
-			_, _ = s.blobRepo.DecrementRef(ctx, *existingObj.ContentHash)
-		}
-		_ = s.objectRepo.MarkNotLatest(ctx, destBucket.ID, input.DestKey)
-	}
-
 	// Create new object
 	newObj := domain.NewObject(destBucket.ID, input.DestKey, *sourceObj.ContentHash, contentType, sourceObj.ETag, sourceObj.Size)
 	newObj.Metadata = metadata
 	newObj.StorageClass = sourceObj.StorageClass
 
-	if err := s.objectRepo.Create(ctx, newObj); err != nil {
-		// Rollback ref count increment
-		_, _ = s.blobRepo.DecrementRef(ctx, *sourceObj.ContentHash)
-		return nil, fmt.Errorf("%w: %v", ErrInternalError, err)
+	if err := putLatest(ctx, s.objectRepo, s.blobRepo, destBucket, newObj, input.IfNoneMatch); err != nil {
+		return nil, err
 	}
 
 	s.logger.Info().
@@ -723,6 +698,39 @@ func (s *ObjectService) CopyObject(ctx context.Context, input CopyObjectInput) (
 // =============================================================================
 // Helper Functions
 // =============================================================================
+
+// putLatest records obj, which already holds a blob reference, as the latest version
+// of its key. With ifNoneMatch it never replaces a live object: the unique index on
+// the latest version decides, so only one of several concurrent writers succeeds.
+func putLatest(ctx context.Context, objects repository.ObjectRepository, blobs repository.BlobRepository, bucket *domain.Bucket, obj *domain.Object, ifNoneMatch bool) error {
+	switch {
+	case ifNoneMatch:
+		if err := objects.MarkDeletedNotLatest(ctx, bucket.ID, obj.Key); err != nil {
+			return fmt.Errorf("%w: %v", ErrInternalError, err)
+		}
+	case bucket.IsVersioningEnabled():
+		_ = objects.MarkNotLatest(ctx, bucket.ID, obj.Key)
+	default:
+		// Non-versioned or suspended: the replaced object gives up its blob.
+		existing, err := objects.GetByKey(ctx, bucket.ID, obj.Key)
+		if err == nil && existing.ContentHash != nil {
+			_, _ = blobs.DecrementRef(ctx, *existing.ContentHash)
+		}
+		_ = objects.MarkNotLatest(ctx, bucket.ID, obj.Key)
+	}
+
+	err := objects.Create(ctx, obj)
+	if errors.Is(err, domain.ErrObjectAlreadyExists) {
+		_, _ = blobs.DecrementRef(ctx, *obj.ContentHash)
+		if ifNoneMatch {
+			return ErrPreconditionFailed
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%w: failed to create object %s: %v", ErrInternalError, obj.Key, err)
+	}
+	return nil
+}
 
 // validateObjectKey validates an S3 object key.
 func validateObjectKey(key string) error {
