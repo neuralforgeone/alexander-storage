@@ -21,6 +21,7 @@ import (
 	"github.com/prn-tf/alexander-storage/internal/handler"
 	"github.com/prn-tf/alexander-storage/internal/lock"
 	"github.com/prn-tf/alexander-storage/internal/pkg/crypto"
+	"github.com/prn-tf/alexander-storage/internal/repository"
 	"github.com/prn-tf/alexander-storage/internal/repository/bootstrap"
 	"github.com/prn-tf/alexander-storage/internal/service"
 	"github.com/prn-tf/alexander-storage/internal/storage/filesystem"
@@ -29,13 +30,29 @@ import (
 // newTestServer boots the real router on in-memory SQLite + temp filesystem storage.
 func newTestServer(t *testing.T, corsOrigins []string) (*httptest.Server, *s3.Client) {
 	t.Helper()
+	res, err := bootstrap.CreateSQLite(context.Background(), config.DatabaseConfig{Path: ":memory:"}, zerolog.Nop())
+	require.NoError(t, err)
+	env := newTestEnv(t, res, corsOrigins)
+	return env.srv, env.client
+}
+
+// testEnv is a running server plus the pieces tests need to look behind the API.
+type testEnv struct {
+	srv    *httptest.Server
+	client *s3.Client
+	blobs  *hookBlobs
+	store  *filesystem.Storage
+}
+
+// newTestEnv boots the real router on the given database + temp filesystem storage.
+func newTestEnv(t *testing.T, res *repository.CreateRepositoriesResult, corsOrigins []string) *testEnv {
+	t.Helper()
 	ctx := context.Background()
 	log := zerolog.Nop()
-
-	res, err := bootstrap.CreateSQLite(ctx, config.DatabaseConfig{Path: ":memory:"}, log)
-	require.NoError(t, err)
 	t.Cleanup(func() { _ = res.Database.Close() })
 	repos := res.Repos
+	blobs := &hookBlobs{BlobRepository: repos.Blob}
+	repos.Blob = blobs
 
 	enc, err := crypto.NewEncryptor([]byte("0123456789abcdef0123456789abcdef"))
 	require.NoError(t, err)
@@ -74,7 +91,7 @@ func newTestServer(t *testing.T, corsOrigins []string) (*httptest.Server, *s3.Cl
 		UsePathStyle: true,
 		Credentials:  credentials.NewStaticCredentialsProvider(key.AccessKeyID, key.SecretKey, ""),
 	})
-	return srv, client
+	return &testEnv{srv: srv, client: client, blobs: blobs, store: store}
 }
 
 // reply is a response with the body already read and closed.
