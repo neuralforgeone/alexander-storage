@@ -152,18 +152,7 @@ func (h *ObjectHandler) PutObject(w http.ResponseWriter, r *http.Request, bucket
 		return
 	}
 
-	// Get content length (prefer decoded length for aws-chunked streaming uploads)
-	contentLength := r.ContentLength
-	body := io.Reader(r.Body)
-	payloadHash := r.Header.Get("X-Amz-Content-Sha256")
-	if auth.IsStreamingPayload(payloadHash) {
-		body = auth.NewAWSChunkedReader(r.Body)
-		if decoded := r.Header.Get("X-Amz-Decoded-Content-Length"); decoded != "" {
-			if n, err := strconv.ParseInt(decoded, 10, 64); err == nil {
-				contentLength = n
-			}
-		}
-	}
+	body, contentLength := uploadBody(r)
 	if contentLength < 0 {
 		writeError(w, S3Error{
 			Code:           "MissingContentLength",

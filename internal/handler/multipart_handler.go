@@ -203,8 +203,7 @@ func (h *MultipartHandler) UploadPart(w http.ResponseWriter, r *http.Request, bu
 		return
 	}
 
-	// Get content length
-	contentLength := r.ContentLength
+	body, contentLength := uploadBody(r)
 	if contentLength < 0 {
 		writeError(w, S3Error{
 			Code:           "MissingContentLength",
@@ -220,7 +219,7 @@ func (h *MultipartHandler) UploadPart(w http.ResponseWriter, r *http.Request, bu
 		Key:        objectKey,
 		UploadID:   uploadID,
 		PartNumber: partNumber,
-		Body:       r.Body,
+		Body:       body,
 		Size:       contentLength,
 		OwnerID:    userCtx.UserID,
 	})
