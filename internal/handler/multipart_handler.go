@@ -203,8 +203,7 @@ func (h *MultipartHandler) UploadPart(w http.ResponseWriter, r *http.Request, bu
 		return
 	}
 
-	// Get content length
-	contentLength := r.ContentLength
+	body, contentLength := uploadBody(r)
 	if contentLength < 0 {
 		writeError(w, S3Error{
 			Code:           "MissingContentLength",
@@ -220,7 +219,7 @@ func (h *MultipartHandler) UploadPart(w http.ResponseWriter, r *http.Request, bu
 		Key:        objectKey,
 		UploadID:   uploadID,
 		PartNumber: partNumber,
-		Body:       r.Body,
+		Body:       body,
 		Size:       contentLength,
 		OwnerID:    userCtx.UserID,
 	})
@@ -258,6 +257,11 @@ func (h *MultipartHandler) CompleteMultipartUpload(w http.ResponseWriter, r *htt
 		return
 	}
 
+	noOverwrite, ok := ifNoneMatch(w, r)
+	if !ok {
+		return
+	}
+
 	// Parse request body
 	var req CompleteMultipartUploadRequest
 	if err := xml.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -285,6 +289,8 @@ func (h *MultipartHandler) CompleteMultipartUpload(w http.ResponseWriter, r *htt
 		UploadID:   uploadID,
 		Parts:      parts,
 		OwnerID:    userCtx.UserID,
+
+		IfNoneMatch: noOverwrite,
 	})
 
 	if err != nil {
@@ -587,6 +593,8 @@ func (h *MultipartHandler) handleMultipartError(w http.ResponseWriter, err error
 		}
 	case errors.Is(err, service.ErrBucketAccessDenied):
 		s3Err = ErrAccessDenied
+	case errors.Is(err, service.ErrPreconditionFailed):
+		s3Err = ErrPreconditionFailed
 	default:
 		h.logger.Error().Err(err).Str("bucket", bucket).Str("key", key).Msg("unhandled error")
 		s3Err = ErrInternalError

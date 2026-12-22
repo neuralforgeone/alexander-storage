@@ -74,6 +74,9 @@ var (
 	// ErrObjectNotFound indicates the requested object does not exist.
 	ErrObjectNotFound = errors.New("object not found")
 
+	// ErrObjectAlreadyExists indicates another object already is the latest version of the key.
+	ErrObjectAlreadyExists = errors.New("object already exists")
+
 	// ErrObjectKeyEmpty indicates the object key is empty.
 	ErrObjectKeyEmpty = errors.New("object key cannot be empty")
 

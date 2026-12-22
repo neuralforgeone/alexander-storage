@@ -95,6 +95,8 @@ type CompleteMultipartUploadInput struct {
 	UploadID   string
 	Parts      []domain.CompletedPart
 	OwnerID    int64
+
+	IfNoneMatch bool // fail with ErrPreconditionFailed instead of overwriting
 }
 
 // CompleteMultipartUploadOutput contains the result of completing a multipart upload.
@@ -295,20 +297,9 @@ func (s *MultipartService) UploadPart(ctx context.Context, input UploadPartInput
 		return nil, domain.ErrMultipartUploadExpired
 	}
 
-	// Store part content in CAS storage
-	contentHash, err := s.storage.Store(ctx, input.Body, input.Size)
+	contentHash, err := storeBlob(ctx, s.storage, s.blobRepo, input.Body, input.Size)
 	if err != nil {
 		s.logger.Error().Err(err).Int("part", input.PartNumber).Msg("failed to store part content")
-		return nil, fmt.Errorf("%w: %v", ErrInternalError, err)
-	}
-
-	// Get storage path for blob
-	storagePath := s.storage.GetPath(contentHash)
-
-	// Upsert blob metadata
-	_, err = s.blobRepo.UpsertWithRefIncrement(ctx, contentHash, input.Size, storagePath)
-	if err != nil {
-		s.logger.Error().Err(err).Str("content_hash", contentHash).Msg("failed to upsert blob")
 		return nil, fmt.Errorf("%w: %v", ErrInternalError, err)
 	}
 
@@ -435,26 +426,6 @@ func (s *MultipartService) CompleteMultipartUpload(ctx context.Context, input Co
 		return nil, fmt.Errorf("%w: %v", ErrInternalError, err)
 	}
 
-	// Register the new combined blob
-	storagePath := s.storage.GetPath(contentHash)
-	_, err = s.blobRepo.UpsertWithRefIncrement(ctx, contentHash, totalSize, storagePath)
-	if err != nil {
-		s.logger.Error().Err(err).Str("content_hash", contentHash).Msg("failed to upsert combined blob")
-		return nil, fmt.Errorf("%w: %v", ErrInternalError, err)
-	}
-
-	// Handle versioning for destination bucket
-	if bucket.IsVersioningEnabled() {
-		_ = s.objectRepo.MarkNotLatest(ctx, bucket.ID, input.Key)
-	} else {
-		// Non-versioned: clean up existing object
-		existingObj, err := s.objectRepo.GetByKey(ctx, bucket.ID, input.Key)
-		if err == nil && existingObj.ContentHash != nil {
-			_, _ = s.blobRepo.DecrementRef(ctx, *existingObj.ContentHash)
-		}
-		_ = s.objectRepo.MarkNotLatest(ctx, bucket.ID, input.Key)
-	}
-
 	// Create final object
 	contentType := "application/octet-stream"
 	if ct, ok := upload.Metadata["Content-Type"]; ok {
@@ -465,14 +436,18 @@ func (s *MultipartService) CompleteMultipartUpload(ctx context.Context, input Co
 	obj.Metadata = upload.Metadata
 	obj.StorageClass = upload.StorageClass
 
-	if err := s.objectRepo.Create(ctx, obj); err != nil {
-		s.logger.Error().Err(err).Str("key", input.Key).Msg("failed to create final object")
-		return nil, fmt.Errorf("%w: %v", ErrInternalError, err)
+	if err := putLatest(ctx, s.objectRepo, s.blobRepo, bucket, obj, input.IfNoneMatch); err != nil {
+		return nil, err
 	}
 
 	// Update upload status
 	if err := s.multipartRepo.UpdateStatus(ctx, uploadID, domain.MultipartStatusCompleted); err != nil {
 		s.logger.Error().Err(err).Str("upload_id", input.UploadID).Msg("failed to update upload status")
+	}
+
+	// The object has its own copy; a failure here only leaves the parts on disk.
+	if err := s.multipartRepo.ReleaseParts(ctx, uploadID); err != nil {
+		s.logger.Error().Err(err).Str("upload_id", input.UploadID).Msg("failed to release parts")
 	}
 
 	s.logger.Info().
@@ -528,16 +503,9 @@ func (s *MultipartService) AbortMultipartUpload(ctx context.Context, input Abort
 		return domain.ErrMultipartUploadNotFound
 	}
 
-	// Get all parts to decrement blob ref counts
-	partsResult, err := s.multipartRepo.ListParts(ctx, uploadID, repository.PartListOptions{MaxParts: 10000})
-	if err == nil {
-		for _, part := range partsResult.Parts {
-			// Get full part info to get content hash
-			fullPart, err := s.multipartRepo.GetPart(ctx, uploadID, part.PartNumber)
-			if err == nil {
-				_, _ = s.blobRepo.DecrementRef(ctx, fullPart.ContentHash)
-			}
-		}
+	if err := s.multipartRepo.ReleaseParts(ctx, uploadID); err != nil {
+		s.logger.Error().Err(err).Str("upload_id", input.UploadID).Msg("failed to release parts")
+		return fmt.Errorf("%w: %v", ErrInternalError, err)
 	}
 
 	// Delete multipart upload (cascades to parts)
@@ -721,7 +689,7 @@ func calculateCompositeETag(partETags []string) string {
 
 // concatenateParts concatenates multiple part blobs into a single new blob.
 // It reads each part sequentially and writes them to a new combined blob.
-// Returns the content hash of the combined blob.
+// Returns the content hash of the combined blob, holding one reference to it.
 func (s *MultipartService) concatenateParts(ctx context.Context, contentHashes []string, totalSize int64) (string, error) {
 	// Create a multi-reader that streams all parts sequentially
 	readers := make([]io.Reader, 0, len(contentHashes))
@@ -747,11 +715,5 @@ func (s *MultipartService) concatenateParts(ctx context.Context, contentHashes [
 	// Create a multi-reader that concatenates all parts
 	multiReader := io.MultiReader(readers...)
 
-	// Store the concatenated content
-	contentHash, err := s.storage.Store(ctx, multiReader, totalSize)
-	if err != nil {
-		return "", fmt.Errorf("failed to store concatenated blob: %w", err)
-	}
-
-	return contentHash, nil
+	return storeBlob(ctx, s.storage, s.blobRepo, multiReader, totalSize)
 }

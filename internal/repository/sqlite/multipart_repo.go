@@ -368,13 +368,23 @@ func (r *multipartRepository) ListParts(ctx context.Context, uploadID uuid.UUID,
 	return result, nil
 }
 
-// DeleteParts deletes all parts for an upload.
-func (r *multipartRepository) DeleteParts(ctx context.Context, uploadID uuid.UUID) error {
-	_, err := r.db.ExecContext(ctx, `DELETE FROM upload_parts WHERE upload_id = ?`, uploadID.String())
-	if err != nil {
-		return fmt.Errorf("failed to delete parts: %w", err)
-	}
-	return nil
+// ReleaseParts deletes all parts of an upload and drops their blob references.
+func (r *multipartRepository) ReleaseParts(ctx context.Context, uploadID uuid.UUID) error {
+	return r.db.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			UPDATE blobs
+			SET ref_count = MAX(ref_count - p.n, 0)
+			FROM (SELECT content_hash, COUNT(*) AS n FROM upload_parts WHERE upload_id = ? GROUP BY content_hash) AS p
+			WHERE blobs.content_hash = p.content_hash
+		`, uploadID.String())
+		if err != nil {
+			return fmt.Errorf("failed to release part blobs: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM upload_parts WHERE upload_id = ?`, uploadID.String()); err != nil {
+			return fmt.Errorf("failed to delete parts: %w", err)
+		}
+		return nil
+	})
 }
 
 // GetPartsForCompletion returns parts in order for completing the upload.

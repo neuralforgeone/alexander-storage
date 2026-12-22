@@ -155,17 +155,14 @@ type BlobRepository interface {
 	// Exists checks if a blob with the given hash exists.
 	Exists(ctx context.Context, contentHash string) (bool, error)
 
-	// Delete deletes a blob by its content hash.
-	// Should only be called when ref_count is 0.
-	Delete(ctx context.Context, contentHash string) error
+	// DeleteOrphan deletes an unreferenced blob and runs removeContent before the
+	// deletion becomes visible, so a concurrent upload either keeps the blob or sees
+	// it completely gone. Returns ErrBlobNotFound if the blob is referenced again.
+	DeleteOrphan(ctx context.Context, contentHash string, removeContent func() error) error
 
 	// ListOrphans returns blobs with ref_count = 0 that are older than the grace period.
 	// Used by garbage collection.
 	ListOrphans(ctx context.Context, gracePeriod time.Duration, limit int) ([]*domain.Blob, error)
-
-	// DeleteOrphans deletes orphan blobs older than the grace period.
-	// Returns the list of deleted blobs (for physical file cleanup).
-	DeleteOrphans(ctx context.Context, gracePeriod time.Duration, limit int) ([]*domain.Blob, error)
 
 	// UpdateLastAccessed updates the last_accessed timestamp.
 	UpdateLastAccessed(ctx context.Context, contentHash string) error
@@ -228,8 +225,18 @@ type ObjectRepository interface {
 	// Used when creating a new version.
 	MarkNotLatest(ctx context.Context, bucketID int64, key string) error
 
-	// Delete hard-deletes an object by ID.
+	// MarkDeletedNotLatest does the same only if the latest version is deleted (a
+	// delete marker or a deleted row), leaving a live object in place.
+	MarkDeletedNotLatest(ctx context.Context, bucketID int64, key string) error
+
+	// Delete soft-deletes an object by ID. Objects hold their blob reference until they
+	// are deleted, so the caller releases it only if this succeeds: it returns
+	// ErrObjectNotFound if the object already was deleted.
 	Delete(ctx context.Context, id int64) error
+
+	// DeleteLatest soft-deletes the live latest version of a key and returns the content
+	// hash whose reference the caller must release, nil if there is none.
+	DeleteLatest(ctx context.Context, bucketID int64, key string) (contentHash *string, err error)
 
 	// DeleteAllVersions deletes all versions of an object.
 	DeleteAllVersions(ctx context.Context, bucketID int64, key string) error
@@ -334,8 +341,9 @@ type MultipartUploadRepository interface {
 	// ListParts returns all parts for an upload.
 	ListParts(ctx context.Context, uploadID uuid.UUID, opts PartListOptions) (*PartListResult, error)
 
-	// DeleteParts deletes all parts for an upload.
-	DeleteParts(ctx context.Context, uploadID uuid.UUID) error
+	// ReleaseParts deletes all parts of an upload and drops their blob references in
+	// one step, so concurrent callers never release the same part twice.
+	ReleaseParts(ctx context.Context, uploadID uuid.UUID) error
 
 	// GetPartsForCompletion returns parts in order for completing the upload.
 	GetPartsForCompletion(ctx context.Context, uploadID uuid.UUID, partNumbers []int) ([]*domain.UploadPart, error)

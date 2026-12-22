@@ -496,16 +496,16 @@ func (s *LifecycleService) expireObject(ctx context.Context, bucket *domain.Buck
 			return fmt.Errorf("failed to mark not latest: %w", err)
 		}
 	} else {
+		// Delete object
+		if err := s.objectRepo.Delete(ctx, obj.ID); err != nil {
+			return fmt.Errorf("failed to delete object: %w", err)
+		}
+
 		// Decrement blob reference count
 		if obj.ContentHash != nil {
 			if _, err := s.blobRepo.DecrementRef(ctx, *obj.ContentHash); err != nil {
 				s.logger.Warn().Err(err).Str("content_hash", *obj.ContentHash).Msg("Failed to decrement blob ref")
 			}
-		}
-
-		// Delete object
-		if err := s.objectRepo.Delete(ctx, obj.ID); err != nil {
-			return fmt.Errorf("failed to delete object: %w", err)
 		}
 	}
 

@@ -316,11 +316,19 @@ func (r *multipartRepository) ListParts(ctx context.Context, uploadID uuid.UUID,
 	return result, nil
 }
 
-// DeleteParts deletes all parts for an upload.
-func (r *multipartRepository) DeleteParts(ctx context.Context, uploadID uuid.UUID) error {
-	_, err := r.db.Pool.Exec(ctx, `DELETE FROM upload_parts WHERE upload_id = $1`, uploadID)
+// ReleaseParts deletes all parts of an upload and drops their blob references.
+func (r *multipartRepository) ReleaseParts(ctx context.Context, uploadID uuid.UUID) error {
+	_, err := r.db.Pool.Exec(ctx, `
+		WITH gone AS (
+			DELETE FROM upload_parts WHERE upload_id = $1 RETURNING content_hash
+		)
+		UPDATE blobs
+		SET ref_count = GREATEST(ref_count - p.n, 0)
+		FROM (SELECT content_hash, COUNT(*) AS n FROM gone GROUP BY content_hash) AS p
+		WHERE blobs.content_hash = p.content_hash
+	`, uploadID)
 	if err != nil {
-		return fmt.Errorf("failed to delete parts: %w", err)
+		return fmt.Errorf("failed to release parts: %w", err)
 	}
 	return nil
 }

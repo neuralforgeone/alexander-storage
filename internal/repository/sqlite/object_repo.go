@@ -55,6 +55,9 @@ func (r *objectRepository) Create(ctx context.Context, obj *domain.Object) error
 	)
 
 	if err != nil {
+		if isUniqueViolation(err) {
+			return domain.ErrObjectAlreadyExists
+		}
 		return fmt.Errorf("failed to create object: %w", err)
 	}
 
@@ -354,9 +357,22 @@ func (r *objectRepository) MarkNotLatest(ctx context.Context, bucketID int64, ke
 	return nil
 }
 
+// MarkDeletedNotLatest frees the key if its latest version is deleted.
+func (r *objectRepository) MarkDeletedNotLatest(ctx context.Context, bucketID int64, key string) error {
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE objects
+		SET is_latest = 0
+		WHERE bucket_id = ? AND key = ? AND is_latest = 1 AND (is_delete_marker = 1 OR deleted_at IS NOT NULL)
+	`, bucketID, key)
+	if err != nil {
+		return fmt.Errorf("failed to mark deleted as not latest: %w", err)
+	}
+	return nil
+}
+
 // Delete soft-deletes an object by ID.
 func (r *objectRepository) Delete(ctx context.Context, id int64) error {
-	query := `UPDATE objects SET deleted_at = ? WHERE id = ?`
+	query := `UPDATE objects SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL`
 
 	result, err := r.db.ExecContext(ctx, query, time.Now().UTC().Format(time.RFC3339), id)
 	if err != nil {
@@ -369,6 +385,21 @@ func (r *objectRepository) Delete(ctx context.Context, id int64) error {
 	}
 
 	return nil
+}
+
+// DeleteLatest soft-deletes the live latest version of a key.
+func (r *objectRepository) DeleteLatest(ctx context.Context, bucketID int64, key string) (*string, error) {
+	var contentHash *string
+	err := r.db.QueryRowContext(ctx, `
+		UPDATE objects
+		SET deleted_at = ?
+		WHERE bucket_id = ? AND key = ? AND is_latest = 1 AND deleted_at IS NULL
+		RETURNING content_hash
+	`, time.Now().UTC().Format(time.RFC3339), bucketID, key).Scan(&contentHash)
+	if err != nil && !isNoRows(err) {
+		return nil, fmt.Errorf("failed to delete latest version: %w", err)
+	}
+	return contentHash, nil
 }
 
 // DeleteAllVersions deletes all versions of an object.

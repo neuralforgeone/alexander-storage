@@ -81,6 +81,17 @@ func (m *mockObjectRepository) MarkNotLatest(ctx context.Context, bucketID int64
 	return args.Error(0)
 }
 
+func (m *mockObjectRepository) DeleteLatest(ctx context.Context, bucketID int64, key string) (*string, error) {
+	args := m.Called(ctx, bucketID, key)
+	hash, _ := args.Get(0).(*string)
+	return hash, args.Error(1)
+}
+
+func (m *mockObjectRepository) MarkDeletedNotLatest(ctx context.Context, bucketID int64, key string) error {
+	args := m.Called(ctx, bucketID, key)
+	return args.Error(0)
+}
+
 func (m *mockObjectRepository) Delete(ctx context.Context, id int64) error {
 	args := m.Called(ctx, id)
 	return args.Error(0)
@@ -149,20 +160,12 @@ func (m *mockBlobRepository2) Exists(ctx context.Context, contentHash string) (b
 	return args.Bool(0), args.Error(1)
 }
 
-func (m *mockBlobRepository2) Delete(ctx context.Context, contentHash string) error {
-	args := m.Called(ctx, contentHash)
+func (m *mockBlobRepository2) DeleteOrphan(ctx context.Context, contentHash string, removeContent func() error) error {
+	args := m.Called(ctx, contentHash, removeContent)
 	return args.Error(0)
 }
 
 func (m *mockBlobRepository2) ListOrphans(ctx context.Context, gracePeriod time.Duration, limit int) ([]*domain.Blob, error) {
-	args := m.Called(ctx, gracePeriod, limit)
-	if args.Get(0) == nil {
-		return nil, args.Error(1)
-	}
-	return args.Get(0).([]*domain.Blob), args.Error(1)
-}
-
-func (m *mockBlobRepository2) DeleteOrphans(ctx context.Context, gracePeriod time.Duration, limit int) ([]*domain.Blob, error) {
 	args := m.Called(ctx, gracePeriod, limit)
 	if args.Get(0) == nil {
 		return nil, args.Error(1)
@@ -396,15 +399,16 @@ func TestObjectService_PutObject(t *testing.T) {
 				// Store returns the hash
 				storageBackend.On("Store", mock.Anything, mock.Anything, int64(11)).Return("abc123hash", nil)
 				storageBackend.On("GetPath", "abc123hash").Return("/data/ab/c1/abc123hash")
+				storageBackend.On("Exists", mock.Anything, "abc123hash").Return(true, nil)
 
 				// Upsert blob (new)
 				blobRepo.On("UpsertWithRefIncrement", mock.Anything, "abc123hash", int64(11), "/data/ab/c1/abc123hash").Return(true, nil)
 
-				// Check for existing object - not found (for non-versioned bucket)
-				objRepo.On("GetByKey", mock.Anything, int64(1), "test-key.txt").Return(nil, repository.ErrNotFound)
-
-				// Mark any existing object as not latest (called for non-versioned buckets)
-				objRepo.On("MarkNotLatest", mock.Anything, int64(1), "test-key.txt").Return(nil)
+				// The replaced object gives up its blob (non-versioned bucket)
+				replaced := "oldhash"
+				objRepo.On("DeleteLatest", mock.Anything, int64(1), "test-key.txt").Return(&replaced, nil)
+				blobRepo.On("DecrementRef", mock.Anything, "oldhash").Return(int32(0), nil)
+				objRepo.On("MarkDeletedNotLatest", mock.Anything, int64(1), "test-key.txt").Return(nil)
 
 				// Create object
 				objRepo.On("Create", mock.Anything, mock.AnythingOfType("*domain.Object")).Return(nil)
@@ -809,11 +813,13 @@ func TestObjectService_PutObject_Versioned(t *testing.T) {
 
 				storageBackend.On("Store", mock.Anything, mock.Anything, int64(11)).Return("newhash123", nil)
 				storageBackend.On("GetPath", "newhash123").Return("/data/ne/wh/newhash123")
+				storageBackend.On("Exists", mock.Anything, "newhash123").Return(true, nil)
 
 				blobRepo.On("UpsertWithRefIncrement", mock.Anything, "newhash123", int64(11), "/data/ne/wh/newhash123").Return(true, nil)
 
 				// For versioned bucket, should mark old as not latest but NOT decrement ref
 				objRepo.On("MarkNotLatest", mock.Anything, int64(1), "test-key.txt").Return(nil)
+				objRepo.On("MarkDeletedNotLatest", mock.Anything, int64(1), "test-key.txt").Return(nil)
 
 				objRepo.On("Create", mock.Anything, mock.AnythingOfType("*domain.Object")).Return(nil)
 			},

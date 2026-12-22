@@ -3,8 +3,12 @@ package handler
 
 import (
 	"encoding/xml"
+	"io"
 	"net/http"
+	"strconv"
 	"time"
+
+	"github.com/prn-tf/alexander-storage/internal/auth"
 )
 
 // Common S3 XML response types
@@ -96,6 +100,18 @@ var (
 		HTTPStatusCode: http.StatusInternalServerError,
 	}
 
+	ErrPreconditionFailed = S3Error{
+		Code:           "PreconditionFailed",
+		Message:        "At least one of the pre-conditions you specified did not hold.",
+		HTTPStatusCode: http.StatusPreconditionFailed,
+	}
+
+	errIfNoneMatchValue = S3Error{
+		Code:           "NotImplemented",
+		Message:        "If-None-Match only supports the value * on writes.",
+		HTTPStatusCode: http.StatusNotImplemented,
+	}
+
 	ErrMalformedXML = S3Error{
 		Code:           "MalformedXML",
 		Message:        "The XML you provided was not well-formed or did not validate against our published schema.",
@@ -108,6 +124,32 @@ var (
 		HTTPStatusCode: http.StatusBadRequest,
 	}
 )
+
+// uploadBody returns the object bytes of an upload and their length (negative when
+// unknown), stripping aws-chunked framing when the client used it.
+func uploadBody(r *http.Request) (io.Reader, int64) {
+	if !auth.IsStreamingPayload(r.Header.Get("X-Amz-Content-Sha256")) {
+		return r.Body, r.ContentLength
+	}
+	size := r.ContentLength
+	if n, err := strconv.ParseInt(r.Header.Get("X-Amz-Decoded-Content-Length"), 10, 64); err == nil {
+		size = n
+	}
+	return auth.NewAWSChunkedReader(r.Body), size
+}
+
+// ifNoneMatch reports whether a write must not replace an existing object. When the
+// header has a value S3 does not accept on writes, it answers the request; ok is false.
+func ifNoneMatch(w http.ResponseWriter, r *http.Request) (set, ok bool) {
+	switch r.Header.Get("If-None-Match") {
+	case "":
+		return false, true
+	case "*":
+		return true, true
+	}
+	writeError(w, errIfNoneMatchValue)
+	return false, false
+}
 
 // formatS3Time formats a time in S3's expected format.
 func formatS3Time(t time.Time) string {

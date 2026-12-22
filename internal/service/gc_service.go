@@ -3,11 +3,13 @@ package service
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
 
+	"github.com/prn-tf/alexander-storage/internal/domain"
 	"github.com/prn-tf/alexander-storage/internal/lock"
 	"github.com/prn-tf/alexander-storage/internal/metrics"
 	"github.com/prn-tf/alexander-storage/internal/repository"
@@ -238,25 +240,21 @@ func (gc *GarbageCollector) runWithContext(ctx context.Context) GCResult {
 			continue
 		}
 
-		// Delete from storage first
-		if err := gc.storage.Delete(ctx, blob.ContentHash); err != nil {
-			if !storage.IsNotFound(err) {
-				gc.logger.Error().
-					Err(err).
-					Str("content_hash", blob.ContentHash).
-					Msg("Failed to delete blob from storage")
-				result.Errors++
-				continue
+		err := gc.blobRepo.DeleteOrphan(ctx, blob.ContentHash, func() error {
+			if err := gc.storage.Delete(ctx, blob.ContentHash); err != nil && !storage.IsNotFound(err) {
+				return err
 			}
-			// Blob already deleted from storage, continue to delete from DB
+			return nil
+		})
+		if errors.Is(err, domain.ErrBlobNotFound) {
+			// An upload took a reference since the listing.
+			continue
 		}
-
-		// Delete from database
-		if err := gc.blobRepo.Delete(ctx, blob.ContentHash); err != nil {
+		if err != nil {
 			gc.logger.Error().
 				Err(err).
 				Str("content_hash", blob.ContentHash).
-				Msg("Failed to delete blob from database")
+				Msg("Failed to delete orphan blob")
 			result.Errors++
 			continue
 		}
