@@ -41,6 +41,7 @@ type testEnv struct {
 	srv    *httptest.Server
 	client *s3.Client
 	blobs  *hookBlobs
+	objs   *hookObjects
 	store  *filesystem.Storage
 }
 
@@ -53,6 +54,8 @@ func newTestEnv(t *testing.T, res *repository.CreateRepositoriesResult, corsOrig
 	repos := res.Repos
 	blobs := &hookBlobs{BlobRepository: repos.Blob}
 	repos.Blob = blobs
+	objs := &hookObjects{ObjectRepository: repos.Object}
+	repos.Object = objs
 
 	enc, err := crypto.NewEncryptor([]byte("0123456789abcdef0123456789abcdef"))
 	require.NoError(t, err)
@@ -91,7 +94,7 @@ func newTestEnv(t *testing.T, res *repository.CreateRepositoriesResult, corsOrig
 		UsePathStyle: true,
 		Credentials:  credentials.NewStaticCredentialsProvider(key.AccessKeyID, key.SecretKey, ""),
 	})
-	return &testEnv{srv: srv, client: client, blobs: blobs, store: store}
+	return &testEnv{srv: srv, client: client, blobs: blobs, objs: objs, store: store}
 }
 
 // reply is a response with the body already read and closed.

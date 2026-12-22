@@ -495,16 +495,20 @@ func (s *ObjectService) DeleteObject(ctx context.Context, input DeleteObjectInpu
 		return nil, fmt.Errorf("%w: %v", ErrInternalError, getErr)
 	}
 
+	// Delete the object record
+	if err := s.objectRepo.Delete(ctx, obj.ID); err != nil {
+		if errors.Is(err, domain.ErrObjectNotFound) {
+			// Another request deleted or replaced it first and released its blob.
+			return &DeleteObjectOutput{}, nil
+		}
+		return nil, fmt.Errorf("%w: %v", ErrInternalError, err)
+	}
+
 	// Decrement blob ref count if object has content
 	if obj.ContentHash != nil {
 		if _, err := s.blobRepo.DecrementRef(ctx, *obj.ContentHash); err != nil {
 			s.logger.Error().Err(err).Str("content_hash", *obj.ContentHash).Msg("failed to decrement ref count")
 		}
-	}
-
-	// Delete the object record
-	if err := s.objectRepo.Delete(ctx, obj.ID); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInternalError, err)
 	}
 
 	s.logger.Info().
@@ -703,33 +707,38 @@ func (s *ObjectService) CopyObject(ctx context.Context, input CopyObjectInput) (
 // of its key. With ifNoneMatch it never replaces a live object: the unique index on
 // the latest version decides, so only one of several concurrent writers succeeds.
 func putLatest(ctx context.Context, objects repository.ObjectRepository, blobs repository.BlobRepository, bucket *domain.Bucket, obj *domain.Object, ifNoneMatch bool) error {
+	err := replaceLatest(ctx, objects, blobs, bucket, obj, ifNoneMatch)
+	if err == nil {
+		return nil
+	}
+	_, _ = blobs.DecrementRef(ctx, *obj.ContentHash)
+	if ifNoneMatch && errors.Is(err, domain.ErrObjectAlreadyExists) {
+		return ErrPreconditionFailed
+	}
+	return fmt.Errorf("%w: failed to write object %s: %v", ErrInternalError, obj.Key, err)
+}
+
+func replaceLatest(ctx context.Context, objects repository.ObjectRepository, blobs repository.BlobRepository, bucket *domain.Bucket, obj *domain.Object, ifNoneMatch bool) error {
 	switch {
 	case ifNoneMatch:
-		if err := objects.MarkDeletedNotLatest(ctx, bucket.ID, obj.Key); err != nil {
-			return fmt.Errorf("%w: %v", ErrInternalError, err)
+	case bucket.IsVersioningEverEnabled():
+		// Every version has its own ID and stays readable, also while suspended.
+		if err := objects.MarkNotLatest(ctx, bucket.ID, obj.Key); err != nil {
+			return err
 		}
-	case bucket.IsVersioningEnabled():
-		_ = objects.MarkNotLatest(ctx, bucket.ID, obj.Key)
 	default:
-		// Non-versioned or suspended: the replaced object gives up its blob.
-		existing, err := objects.GetByKey(ctx, bucket.ID, obj.Key)
-		if err == nil && existing.ContentHash != nil {
-			_, _ = blobs.DecrementRef(ctx, *existing.ContentHash)
+		replaced, err := objects.DeleteLatest(ctx, bucket.ID, obj.Key)
+		if err != nil {
+			return err
 		}
-		_ = objects.MarkNotLatest(ctx, bucket.ID, obj.Key)
-	}
-
-	err := objects.Create(ctx, obj)
-	if errors.Is(err, domain.ErrObjectAlreadyExists) {
-		_, _ = blobs.DecrementRef(ctx, *obj.ContentHash)
-		if ifNoneMatch {
-			return ErrPreconditionFailed
+		if replaced != nil {
+			_, _ = blobs.DecrementRef(ctx, *replaced)
 		}
 	}
-	if err != nil {
-		return fmt.Errorf("%w: failed to create object %s: %v", ErrInternalError, obj.Key, err)
+	if err := objects.MarkDeletedNotLatest(ctx, bucket.ID, obj.Key); err != nil {
+		return err
 	}
-	return nil
+	return objects.Create(ctx, obj)
 }
 
 // validateObjectKey validates an S3 object key.

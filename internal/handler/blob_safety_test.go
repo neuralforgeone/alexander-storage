@@ -53,6 +53,45 @@ func (h *hookBlobs) UpsertWithRefIncrement(ctx context.Context, hash string, siz
 	return h.BlobRepository.UpsertWithRefIncrement(ctx, hash, size, path)
 }
 
+// hookObjects pauses requests between reading an object and changing it.
+type hookObjects struct {
+	repository.ObjectRepository
+	afterGet func()
+}
+
+func (h *hookObjects) GetByKey(ctx context.Context, bucketID int64, key string) (*domain.Object, error) {
+	obj, err := h.ObjectRepository.GetByKey(ctx, bucketID, key)
+	if h.afterGet != nil {
+		h.afterGet()
+	}
+	return obj, err
+}
+
+func (h *hookObjects) DeleteLatest(ctx context.Context, bucketID int64, key string) (*string, error) {
+	if h.afterGet != nil {
+		h.afterGet()
+	}
+	return h.ObjectRepository.DeleteLatest(ctx, bucketID, key)
+}
+
+// inParallel runs f twice so that both runs have reached the object before one goes on.
+func (e *testEnv) inParallel(f func(i int)) {
+	var readers, done sync.WaitGroup
+	var reads atomic.Int32
+	readers.Add(2)
+	e.objs.afterGet = func() {
+		if reads.Add(1) <= 2 {
+			readers.Done()
+			readers.Wait()
+		}
+	}
+	for i := range 2 {
+		done.Go(func() { f(i) })
+	}
+	done.Wait()
+	e.objs.afterGet = nil
+}
+
 // forEachDB runs the test on SQLite and, when ALEXANDER_TEST_POSTGRES_DSN is set, on
 // a throwaway PostgreSQL database.
 func forEachDB(t *testing.T, test func(t *testing.T, env *testEnv)) {
@@ -252,6 +291,107 @@ func TestGC_FreesDeletedAndOverwrittenObjects(t *testing.T) {
 		require.Zero(t, res.Errors)
 		require.Equal(t, 1, env.filesOnDisk(t))
 		env.requireContent(t, "files", "kept", "three")
+	})
+}
+
+func TestGC_KeepsContentSharedWithConcurrentlyDeletedObject(t *testing.T) {
+	forEachDB(t, func(t *testing.T, env *testEnv) {
+		env.bucket(t, "files")
+		require.NoError(t, env.put("files", "kept", "same bytes"))
+		require.NoError(t, env.put("files", "deleted", "same bytes"))
+
+		env.inParallel(func(int) { env.delete(t, "files", "deleted") })
+
+		env.gc()
+		env.requireContent(t, "files", "kept", "same bytes")
+	})
+}
+
+func TestGC_KeepsContentSharedWithConcurrentlyOverwrittenObject(t *testing.T) {
+	forEachDB(t, func(t *testing.T, env *testEnv) {
+		env.bucket(t, "files")
+		require.NoError(t, env.put("files", "kept", "same bytes"))
+		require.NoError(t, env.put("files", "busy", "same bytes"))
+
+		var errs [2]error
+		env.inParallel(func(i int) { errs[i] = env.put("files", "busy", fmt.Sprint("writer ", i)) })
+		require.NoError(t, errors.Join(errs[:]...))
+
+		env.gc()
+		env.requireContent(t, "files", "kept", "same bytes")
+		require.Equal(t, 2, env.filesOnDisk(t))
+	})
+}
+
+func TestGC_KeepsContentSharedWithObjectOverwrittenDuringDelete(t *testing.T) {
+	forEachDB(t, func(t *testing.T, env *testEnv) {
+		env.bucket(t, "files")
+		require.NoError(t, env.put("files", "kept", "same bytes"))
+		require.NoError(t, env.put("files", "busy", "same bytes"))
+
+		env.objs.afterGet = func() {
+			env.objs.afterGet = nil
+			require.NoError(t, env.put("files", "busy", "new bytes"))
+		}
+		env.delete(t, "files", "busy")
+
+		env.gc()
+		env.requireContent(t, "files", "kept", "same bytes")
+	})
+}
+
+func TestGC_KeepsContentSharedWithVersionDeletedTwice(t *testing.T) {
+	forEachDB(t, func(t *testing.T, env *testEnv) {
+		ctx := context.Background()
+		env.bucket(t, "files")
+		_, err := env.client.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{
+			Bucket:                  aws.String("files"),
+			VersioningConfiguration: &types.VersioningConfiguration{Status: types.BucketVersioningStatusEnabled},
+		})
+		require.NoError(t, err)
+		require.NoError(t, env.put("files", "kept", "same bytes"))
+		v1, err := env.client.PutObject(ctx, &s3.PutObjectInput{
+			Bucket: aws.String("files"), Key: aws.String("doc"), Body: bytes.NewReader([]byte("same bytes")),
+		})
+		require.NoError(t, err)
+
+		for range 2 {
+			_, err := env.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+				Bucket: aws.String("files"), Key: aws.String("doc"), VersionId: v1.VersionId,
+			})
+			require.NoError(t, err)
+		}
+
+		env.gc()
+		env.requireContent(t, "files", "kept", "same bytes")
+	})
+}
+
+func TestGC_KeepsOldVersionsOfSuspendedBucket(t *testing.T) {
+	forEachDB(t, func(t *testing.T, env *testEnv) {
+		ctx := context.Background()
+		versioning := func(status types.BucketVersioningStatus) {
+			_, err := env.client.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{
+				Bucket: aws.String("files"), VersioningConfiguration: &types.VersioningConfiguration{Status: status},
+			})
+			require.NoError(t, err)
+		}
+		env.bucket(t, "files")
+		versioning(types.BucketVersioningStatusEnabled)
+		v1, err := env.client.PutObject(ctx, &s3.PutObjectInput{
+			Bucket: aws.String("files"), Key: aws.String("doc"), Body: bytes.NewReader([]byte("version one")),
+		})
+		require.NoError(t, err)
+		versioning(types.BucketVersioningStatusSuspended)
+		require.NoError(t, env.put("files", "doc", "version two"))
+
+		env.gc()
+		out, err := env.client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String("files"), Key: aws.String("doc"), VersionId: v1.VersionId})
+		require.NoError(t, err)
+		defer out.Body.Close()
+		got, err := io.ReadAll(out.Body)
+		require.NoError(t, err)
+		require.Equal(t, "version one", string(got))
 	})
 }
 

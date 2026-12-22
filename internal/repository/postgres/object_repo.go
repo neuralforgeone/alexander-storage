@@ -357,7 +357,7 @@ func (r *objectRepository) MarkDeletedNotLatest(ctx context.Context, bucketID in
 
 // Delete hard-deletes an object by ID.
 func (r *objectRepository) Delete(ctx context.Context, id int64) error {
-	query := `UPDATE objects SET deleted_at = $2 WHERE id = $1`
+	query := `UPDATE objects SET deleted_at = $2 WHERE id = $1 AND deleted_at IS NULL`
 
 	result, err := r.db.Pool.Exec(ctx, query, id, time.Now().UTC())
 	if err != nil {
@@ -369,6 +369,21 @@ func (r *objectRepository) Delete(ctx context.Context, id int64) error {
 	}
 
 	return nil
+}
+
+// DeleteLatest soft-deletes the live latest version of a key.
+func (r *objectRepository) DeleteLatest(ctx context.Context, bucketID int64, key string) (*string, error) {
+	var contentHash *string
+	err := r.db.Pool.QueryRow(ctx, `
+		UPDATE objects
+		SET deleted_at = $3
+		WHERE bucket_id = $1 AND key = $2 AND is_latest = TRUE AND deleted_at IS NULL
+		RETURNING content_hash
+	`, bucketID, key, time.Now().UTC()).Scan(&contentHash)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("failed to delete latest version: %w", err)
+	}
+	return contentHash, nil
 }
 
 // DeleteAllVersions deletes all versions of an object.

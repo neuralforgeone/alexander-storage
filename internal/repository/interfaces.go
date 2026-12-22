@@ -229,8 +229,14 @@ type ObjectRepository interface {
 	// delete marker or a deleted row), leaving a live object in place.
 	MarkDeletedNotLatest(ctx context.Context, bucketID int64, key string) error
 
-	// Delete hard-deletes an object by ID.
+	// Delete soft-deletes an object by ID. Objects hold their blob reference until they
+	// are deleted, so the caller releases it only if this succeeds: it returns
+	// ErrObjectNotFound if the object already was deleted.
 	Delete(ctx context.Context, id int64) error
+
+	// DeleteLatest soft-deletes the live latest version of a key and returns the content
+	// hash whose reference the caller must release, nil if there is none.
+	DeleteLatest(ctx context.Context, bucketID int64, key string) (contentHash *string, err error)
 
 	// DeleteAllVersions deletes all versions of an object.
 	DeleteAllVersions(ctx context.Context, bucketID int64, key string) error

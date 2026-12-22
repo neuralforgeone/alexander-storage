@@ -81,6 +81,12 @@ func (m *mockObjectRepository) MarkNotLatest(ctx context.Context, bucketID int64
 	return args.Error(0)
 }
 
+func (m *mockObjectRepository) DeleteLatest(ctx context.Context, bucketID int64, key string) (*string, error) {
+	args := m.Called(ctx, bucketID, key)
+	hash, _ := args.Get(0).(*string)
+	return hash, args.Error(1)
+}
+
 func (m *mockObjectRepository) MarkDeletedNotLatest(ctx context.Context, bucketID int64, key string) error {
 	args := m.Called(ctx, bucketID, key)
 	return args.Error(0)
@@ -398,11 +404,11 @@ func TestObjectService_PutObject(t *testing.T) {
 				// Upsert blob (new)
 				blobRepo.On("UpsertWithRefIncrement", mock.Anything, "abc123hash", int64(11), "/data/ab/c1/abc123hash").Return(true, nil)
 
-				// Check for existing object - not found (for non-versioned bucket)
-				objRepo.On("GetByKey", mock.Anything, int64(1), "test-key.txt").Return(nil, repository.ErrNotFound)
-
-				// Mark any existing object as not latest (called for non-versioned buckets)
-				objRepo.On("MarkNotLatest", mock.Anything, int64(1), "test-key.txt").Return(nil)
+				// The replaced object gives up its blob (non-versioned bucket)
+				replaced := "oldhash"
+				objRepo.On("DeleteLatest", mock.Anything, int64(1), "test-key.txt").Return(&replaced, nil)
+				blobRepo.On("DecrementRef", mock.Anything, "oldhash").Return(int32(0), nil)
+				objRepo.On("MarkDeletedNotLatest", mock.Anything, int64(1), "test-key.txt").Return(nil)
 
 				// Create object
 				objRepo.On("Create", mock.Anything, mock.AnythingOfType("*domain.Object")).Return(nil)
@@ -813,6 +819,7 @@ func TestObjectService_PutObject_Versioned(t *testing.T) {
 
 				// For versioned bucket, should mark old as not latest but NOT decrement ref
 				objRepo.On("MarkNotLatest", mock.Anything, int64(1), "test-key.txt").Return(nil)
+				objRepo.On("MarkDeletedNotLatest", mock.Anything, int64(1), "test-key.txt").Return(nil)
 
 				objRepo.On("Create", mock.Anything, mock.AnythingOfType("*domain.Object")).Return(nil)
 			},
