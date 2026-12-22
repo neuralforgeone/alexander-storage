@@ -529,6 +529,26 @@ func TestIfNoneMatch_CompleteMultipartUpload(t *testing.T) {
 	})
 }
 
+func TestCopyObject_OverwritesInVersionedBucket(t *testing.T) {
+	forEachDB(t, func(t *testing.T, env *testEnv) {
+		ctx := context.Background()
+		env.bucket(t, "files")
+		_, err := env.client.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{
+			Bucket:                  aws.String("files"),
+			VersioningConfiguration: &types.VersioningConfiguration{Status: types.BucketVersioningStatusEnabled},
+		})
+		require.NoError(t, err)
+		require.NoError(t, env.put("files", "src", "source"))
+		require.NoError(t, env.put("files", "dst", "old"))
+
+		_, err = env.client.CopyObject(ctx, &s3.CopyObjectInput{
+			Bucket: aws.String("files"), Key: aws.String("dst"), CopySource: aws.String("files/src"),
+		})
+		require.NoError(t, err)
+		env.requireContent(t, "files", "dst", "source")
+	})
+}
+
 func TestIfNoneMatch_CopyObject(t *testing.T) {
 	forEachDB(t, func(t *testing.T, env *testEnv) {
 		ctx := context.Background()

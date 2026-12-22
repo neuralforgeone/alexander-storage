@@ -77,6 +77,7 @@ jobs:
           ALEXANDER_DATABASE_USER: alexander
           ALEXANDER_DATABASE_PASSWORD: alexander
           ALEXANDER_DATABASE_DATABASE: alexander_test
+          ALEXANDER_TEST_POSTGRES_DSN: postgres://alexander:alexander@localhost:5432/alexander_test?sslmode=disable
           ALEXANDER_REDIS_HOST: localhost
           ALEXANDER_REDIS_PORT: 6379
           ALEXANDER_AUTH_ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef"

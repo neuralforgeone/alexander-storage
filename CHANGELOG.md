@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `UploadPart` stored the `aws-chunked` framing sent by current AWS SDKs over HTTPS inside the object
+- Garbage collection could delete content that an upload had just started to reuse
+- Overlapping overwrites and deletes, deleting the same version twice, and overwriting in a bucket with suspended versioning released shared content too often, so garbage collection deleted it for other objects as well
+- Garbage collection failed on PostgreSQL for deleted and overwritten objects
+- Parts of completed multipart uploads stayed on disk forever
+- `If-None-Match: *` was ignored on `PutObject`, `CopyObject` and `CompleteMultipartUpload`; it now returns `412 Precondition Failed` instead of overwriting, also for concurrent writers. Other values return `501 Not Implemented`
+- `CopyObject` failed when the destination existed in a versioned bucket
+
 ## [2.1.1] - 2026-09-25
 
 ### Changed
