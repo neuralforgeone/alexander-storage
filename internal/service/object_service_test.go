@@ -149,20 +149,12 @@ func (m *mockBlobRepository2) Exists(ctx context.Context, contentHash string) (b
 	return args.Bool(0), args.Error(1)
 }
 
-func (m *mockBlobRepository2) Delete(ctx context.Context, contentHash string) error {
-	args := m.Called(ctx, contentHash)
+func (m *mockBlobRepository2) DeleteOrphan(ctx context.Context, contentHash string, removeContent func() error) error {
+	args := m.Called(ctx, contentHash, removeContent)
 	return args.Error(0)
 }
 
 func (m *mockBlobRepository2) ListOrphans(ctx context.Context, gracePeriod time.Duration, limit int) ([]*domain.Blob, error) {
-	args := m.Called(ctx, gracePeriod, limit)
-	if args.Get(0) == nil {
-		return nil, args.Error(1)
-	}
-	return args.Get(0).([]*domain.Blob), args.Error(1)
-}
-
-func (m *mockBlobRepository2) DeleteOrphans(ctx context.Context, gracePeriod time.Duration, limit int) ([]*domain.Blob, error) {
 	args := m.Called(ctx, gracePeriod, limit)
 	if args.Get(0) == nil {
 		return nil, args.Error(1)
@@ -396,6 +388,7 @@ func TestObjectService_PutObject(t *testing.T) {
 				// Store returns the hash
 				storageBackend.On("Store", mock.Anything, mock.Anything, int64(11)).Return("abc123hash", nil)
 				storageBackend.On("GetPath", "abc123hash").Return("/data/ab/c1/abc123hash")
+				storageBackend.On("Exists", mock.Anything, "abc123hash").Return(true, nil)
 
 				// Upsert blob (new)
 				blobRepo.On("UpsertWithRefIncrement", mock.Anything, "abc123hash", int64(11), "/data/ab/c1/abc123hash").Return(true, nil)
@@ -809,6 +802,7 @@ func TestObjectService_PutObject_Versioned(t *testing.T) {
 
 				storageBackend.On("Store", mock.Anything, mock.Anything, int64(11)).Return("newhash123", nil)
 				storageBackend.On("GetPath", "newhash123").Return("/data/ne/wh/newhash123")
+				storageBackend.On("Exists", mock.Anything, "newhash123").Return(true, nil)
 
 				blobRepo.On("UpsertWithRefIncrement", mock.Anything, "newhash123", int64(11), "/data/ne/wh/newhash123").Return(true, nil)
 

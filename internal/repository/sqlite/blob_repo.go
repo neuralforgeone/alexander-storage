@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"time"
 
@@ -22,44 +23,33 @@ func NewBlobRepository(db *DB) repository.BlobRepository {
 // UpsertWithRefIncrement creates a new blob or increments ref_count if it exists.
 // Returns (isNew, error) where isNew indicates if a new blob was created.
 func (r *blobRepository) UpsertWithRefIncrement(ctx context.Context, contentHash string, size int64, storagePath string) (bool, error) {
-	// SQLite uses INSERT OR REPLACE/INSERT ON CONFLICT
-	// We need to first check if exists to determine if new
-
-	var existingRefCount int32
-	err := r.db.QueryRowContext(ctx,
-		`SELECT ref_count FROM blobs WHERE content_hash = ?`,
-		contentHash,
-	).Scan(&existingRefCount)
-
-	if err != nil {
-		if isNoRows(err) {
-			// New blob - insert it (unencrypted by default)
-			query := `
-				INSERT INTO blobs (content_hash, size, storage_path, ref_count, is_encrypted, encryption_iv, created_at, last_accessed)
-				VALUES (?, ?, ?, 1, 0, NULL, ?, ?)
-			`
-			now := time.Now().UTC().Format(time.RFC3339)
-			_, err := r.db.ExecContext(ctx, query, contentHash, size, storagePath, now, now)
-			if err != nil {
-				return false, fmt.Errorf("failed to insert blob: %w", err)
-			}
-			return true, nil
+	now := time.Now().UTC().Format(time.RFC3339)
+	isNew := false
+	err := r.db.WithTx(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `
+			UPDATE blobs
+			SET ref_count = ref_count + 1, last_accessed = ?
+			WHERE content_hash = ?
+		`, now, contentHash)
+		if err != nil {
+			return fmt.Errorf("failed to increment blob ref_count: %w", err)
 		}
-		return false, fmt.Errorf("failed to check blob existence: %w", err)
-	}
+		if rowsAffected, _ := result.RowsAffected(); rowsAffected > 0 {
+			return nil
+		}
 
-	// Existing blob - increment ref_count
-	query := `
-		UPDATE blobs
-		SET ref_count = ref_count + 1, last_accessed = ?
-		WHERE content_hash = ?
-	`
-	_, err = r.db.ExecContext(ctx, query, time.Now().UTC().Format(time.RFC3339), contentHash)
-	if err != nil {
-		return false, fmt.Errorf("failed to increment blob ref_count: %w", err)
-	}
-
-	return false, nil
+		// New blob - insert it (unencrypted by default)
+		isNew = true
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO blobs (content_hash, size, storage_path, ref_count, is_encrypted, encryption_iv, created_at, last_accessed)
+			VALUES (?, ?, ?, 1, 0, NULL, ?, ?)
+		`, contentHash, size, storagePath, now, now)
+		if err != nil {
+			return fmt.Errorf("failed to insert blob: %w", err)
+		}
+		return nil
+	})
+	return isNew && err == nil, err
 }
 
 // UpsertEncrypted creates a new encrypted blob or increments ref_count if it exists.
@@ -249,21 +239,18 @@ func (r *blobRepository) Exists(ctx context.Context, contentHash string) (bool, 
 	return count > 0, nil
 }
 
-// Delete deletes a blob by its content hash.
-func (r *blobRepository) Delete(ctx context.Context, contentHash string) error {
-	query := `DELETE FROM blobs WHERE content_hash = ? AND ref_count <= 0`
-
-	result, err := r.db.ExecContext(ctx, query, contentHash)
-	if err != nil {
-		return fmt.Errorf("failed to delete blob: %w", err)
-	}
-
-	rowsAffected, _ := result.RowsAffected()
-	if rowsAffected == 0 {
-		return domain.ErrBlobNotFound
-	}
-
-	return nil
+// DeleteOrphan deletes an unreferenced blob together with its content.
+func (r *blobRepository) DeleteOrphan(ctx context.Context, contentHash string, removeContent func() error) error {
+	return r.db.WithTx(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `DELETE FROM blobs WHERE content_hash = ? AND ref_count <= 0`, contentHash)
+		if err != nil {
+			return fmt.Errorf("failed to delete blob: %w", err)
+		}
+		if rowsAffected, _ := result.RowsAffected(); rowsAffected == 0 {
+			return domain.ErrBlobNotFound
+		}
+		return removeContent()
+	})
 }
 
 // ListOrphans returns blobs with ref_count = 0 that are older than the grace period.
@@ -317,29 +304,6 @@ func (r *blobRepository) ListOrphans(ctx context.Context, gracePeriod time.Durat
 
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("error iterating blobs: %w", err)
-	}
-
-	return blobs, nil
-}
-
-// DeleteOrphans deletes orphan blobs older than the grace period.
-func (r *blobRepository) DeleteOrphans(ctx context.Context, gracePeriod time.Duration, limit int) ([]*domain.Blob, error) {
-	// First get the blobs to be deleted
-	blobs, err := r.ListOrphans(ctx, gracePeriod, limit)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(blobs) == 0 {
-		return blobs, nil
-	}
-
-	// Delete them
-	for _, blob := range blobs {
-		if err := r.Delete(ctx, blob.ContentHash); err != nil {
-			// Log but continue
-			continue
-		}
 	}
 
 	return blobs, nil

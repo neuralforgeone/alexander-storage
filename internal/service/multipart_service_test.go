@@ -198,6 +198,7 @@ func TestMultipartService_UploadPart_Success(t *testing.T) {
 	multipartRepo.On("GetPart", mock.Anything, uploadID, 1).Return(nil, repository.ErrNotFound)
 	storage.On("Store", mock.Anything, mock.Anything, int64(12)).Return("abc123hash", nil)
 	storage.On("GetPath", "abc123hash").Return("/data/ab/c1/abc123hash")
+	storage.On("Exists", mock.Anything, "abc123hash").Return(true, nil)
 	blobRepo.On("UpsertWithRefIncrement", mock.Anything, "abc123hash", int64(12), "/data/ab/c1/abc123hash").Return(true, nil)
 	multipartRepo.On("CreatePart", mock.Anything, mock.AnythingOfType("*domain.UploadPart")).Return(nil)
 

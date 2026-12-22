@@ -295,20 +295,9 @@ func (s *MultipartService) UploadPart(ctx context.Context, input UploadPartInput
 		return nil, domain.ErrMultipartUploadExpired
 	}
 
-	// Store part content in CAS storage
-	contentHash, err := s.storage.Store(ctx, input.Body, input.Size)
+	contentHash, err := storeBlob(ctx, s.storage, s.blobRepo, input.Body, input.Size)
 	if err != nil {
 		s.logger.Error().Err(err).Int("part", input.PartNumber).Msg("failed to store part content")
-		return nil, fmt.Errorf("%w: %v", ErrInternalError, err)
-	}
-
-	// Get storage path for blob
-	storagePath := s.storage.GetPath(contentHash)
-
-	// Upsert blob metadata
-	_, err = s.blobRepo.UpsertWithRefIncrement(ctx, contentHash, input.Size, storagePath)
-	if err != nil {
-		s.logger.Error().Err(err).Str("content_hash", contentHash).Msg("failed to upsert blob")
 		return nil, fmt.Errorf("%w: %v", ErrInternalError, err)
 	}
 
@@ -432,14 +421,6 @@ func (s *MultipartService) CompleteMultipartUpload(ctx context.Context, input Co
 	contentHash, err := s.concatenateParts(ctx, orderedContentHashes, totalSize)
 	if err != nil {
 		s.logger.Error().Err(err).Str("upload_id", input.UploadID).Msg("failed to concatenate parts")
-		return nil, fmt.Errorf("%w: %v", ErrInternalError, err)
-	}
-
-	// Register the new combined blob
-	storagePath := s.storage.GetPath(contentHash)
-	_, err = s.blobRepo.UpsertWithRefIncrement(ctx, contentHash, totalSize, storagePath)
-	if err != nil {
-		s.logger.Error().Err(err).Str("content_hash", contentHash).Msg("failed to upsert combined blob")
 		return nil, fmt.Errorf("%w: %v", ErrInternalError, err)
 	}
 
@@ -721,7 +702,7 @@ func calculateCompositeETag(partETags []string) string {
 
 // concatenateParts concatenates multiple part blobs into a single new blob.
 // It reads each part sequentially and writes them to a new combined blob.
-// Returns the content hash of the combined blob.
+// Returns the content hash of the combined blob, holding one reference to it.
 func (s *MultipartService) concatenateParts(ctx context.Context, contentHashes []string, totalSize int64) (string, error) {
 	// Create a multi-reader that streams all parts sequentially
 	readers := make([]io.Reader, 0, len(contentHashes))
@@ -747,11 +728,5 @@ func (s *MultipartService) concatenateParts(ctx context.Context, contentHashes [
 	// Create a multi-reader that concatenates all parts
 	multiReader := io.MultiReader(readers...)
 
-	// Store the concatenated content
-	contentHash, err := s.storage.Store(ctx, multiReader, totalSize)
-	if err != nil {
-		return "", fmt.Errorf("failed to store concatenated blob: %w", err)
-	}
-
-	return contentHash, nil
+	return storeBlob(ctx, s.storage, s.blobRepo, multiReader, totalSize)
 }

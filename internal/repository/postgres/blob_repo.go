@@ -159,20 +159,35 @@ func (r *blobRepository) Exists(ctx context.Context, contentHash string) (bool, 
 	return exists, nil
 }
 
-// Delete deletes a blob by its content hash.
-func (r *blobRepository) Delete(ctx context.Context, contentHash string) error {
-	query := `DELETE FROM blobs WHERE content_hash = $1 AND ref_count <= 0`
+// DeleteOrphan deletes an unreferenced blob together with its content.
+func (r *blobRepository) DeleteOrphan(ctx context.Context, contentHash string, removeContent func() error) error {
+	return r.db.WithTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		// The row lock makes concurrent uploads of the same content wait for the outcome.
+		var one int
+		err := tx.QueryRow(ctx, `SELECT 1 FROM blobs WHERE content_hash = $1 AND ref_count <= 0 FOR UPDATE`, contentHash).Scan(&one)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.ErrBlobNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("failed to lock blob: %w", err)
+		}
 
-	result, err := r.db.Pool.Exec(ctx, query, contentHash)
-	if err != nil {
-		return fmt.Errorf("failed to delete blob: %w", err)
-	}
-
-	if result.RowsAffected() == 0 {
-		return domain.ErrBlobNotFound
-	}
-
-	return nil
+		// Deleted and overwritten objects keep their row, and with it a foreign key to
+		// the blob. Rows that can still be read are left alone: the key then blocks the
+		// deletion instead of losing their content.
+		_, err = tx.Exec(ctx, `
+			DELETE FROM objects o USING buckets b
+			WHERE o.content_hash = $1 AND b.id = o.bucket_id
+				AND (o.deleted_at IS NOT NULL OR (o.is_latest = FALSE AND b.versioning = 'Disabled'))
+		`, contentHash)
+		if err != nil {
+			return fmt.Errorf("failed to delete dead object rows: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM blobs WHERE content_hash = $1`, contentHash); err != nil {
+			return fmt.Errorf("failed to delete blob: %w", err)
+		}
+		return removeContent()
+	})
 }
 
 // ListOrphans returns blobs with ref_count = 0 that are older than the grace period.
@@ -212,33 +227,6 @@ func (r *blobRepository) ListOrphans(ctx context.Context, gracePeriod time.Durat
 
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("error iterating blobs: %w", err)
-	}
-
-	return blobs, nil
-}
-
-// DeleteOrphans deletes orphan blobs older than the grace period.
-func (r *blobRepository) DeleteOrphans(ctx context.Context, gracePeriod time.Duration, limit int) ([]*domain.Blob, error) {
-	// First get the blobs to be deleted
-	blobs, err := r.ListOrphans(ctx, gracePeriod, limit)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(blobs) == 0 {
-		return nil, nil
-	}
-
-	// Delete them
-	query := `
-		DELETE FROM blobs
-		WHERE ref_count <= 0 AND created_at < $1
-	`
-
-	cutoff := time.Now().UTC().Add(-gracePeriod)
-	_, err = r.db.Pool.Exec(ctx, query, cutoff)
-	if err != nil {
-		return nil, fmt.Errorf("failed to delete orphan blobs: %w", err)
 	}
 
 	return blobs, nil

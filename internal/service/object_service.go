@@ -257,20 +257,9 @@ func (s *ObjectService) PutObject(ctx context.Context, input PutObjectInput) (*P
 		return nil, ErrBucketAccessDenied
 	}
 
-	// Store content in CAS storage
-	contentHash, err := s.storage.Store(ctx, input.Body, input.Size)
+	contentHash, err := storeBlob(ctx, s.storage, s.blobRepo, input.Body, input.Size)
 	if err != nil {
 		s.logger.Error().Err(err).Str("key", input.Key).Msg("failed to store content")
-		return nil, fmt.Errorf("%w: %v", ErrInternalError, err)
-	}
-
-	// Get storage path for blob
-	storagePath := s.storage.GetPath(contentHash)
-
-	// Upsert blob metadata (handles deduplication via ref_count)
-	_, err = s.blobRepo.UpsertWithRefIncrement(ctx, contentHash, input.Size, storagePath)
-	if err != nil {
-		s.logger.Error().Err(err).Str("content_hash", contentHash).Msg("failed to upsert blob")
 		return nil, fmt.Errorf("%w: %v", ErrInternalError, err)
 	}
 
